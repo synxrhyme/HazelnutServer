@@ -1,3 +1,4 @@
+const { uuidv7 } = require("uuidv7");
 const { createMachine, fromPromise, assign, sendParent } = require("xstate");
 const { sendPushNotification, auth, broadcast } = require("../util/OtherUtil");
 const { aesGcmEncrypt } = require("../util/CryptUtils");
@@ -43,12 +44,12 @@ const appMachine = createMachine(
                             input: ({ context, event }) => ({
                                 userModel: context.userModel,
                                 chatModel: context.chatModel,
-                                data: event.output
+                                data: event.parsed
                             }),
                             onDone: [
                                 {
                                     guard: ({ event }) => event.output.needsResponse === true,
-                                    target: "#sendingResponse",
+                                    target: "#app.sendingResponse",
                                     actions: assign({
                                         pendingPayload: ({ event }) => event.output.action
                                     })
@@ -60,7 +61,7 @@ const appMachine = createMachine(
                                     })
                                 }
                             ],
-                            onError: "#error.authFailed"
+                            onError: "#app.error.authFailed"
                         }
                     },
 
@@ -68,25 +69,25 @@ const appMachine = createMachine(
                         always: [
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "create_chat",
-                                target: "#creatingChat"
+                                target: "#app.creatingChat"
                             },
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "join_chat",
-                                target: "#addingUserToChat"
+                                target: "#app.addingUserToChat"
                             },
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "new_message",
-                                target: "#handlingNewMessage"
+                                target: "#app.handlingNewMessage"
                             },
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "received_message",
-                                target: "#handlingReceivedMessage"
+                                target: "#app.handlingReceivedMessage"
                             },
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "sync_messages",
-                                target: "#syncingMessages"
+                                target: "#app.syncingMessages"
                             },
-                            { target: "#error.unknownRequest" }
+                            { target: "#app.error.unknownRequest" }
                         ]
                     },
                 }
@@ -364,7 +365,7 @@ const appMachine = createMachine(
                             needsResponse: true,
                             payload: {
                                 header: "auth_response",
-                                statusCode: StatusCodes.INVALID_TOKEN_FOR_USERID
+                                authStatusCode: StatusCodes.AUTH_INVALID_TOKEN_FOR_USERID
                             }
                         };
                     
@@ -373,7 +374,7 @@ const appMachine = createMachine(
                             needsResponse: true,
                             payload: {
                                 header: "auth_response",
-                                statusCode: StatusCodes.USER_NOT_FOUND
+                                authStatusCode: StatusCodes.AUTH_USER_NOT_FOUND
                             }
                         };
                     
@@ -382,7 +383,7 @@ const appMachine = createMachine(
                             needsResponse: true,
                             payload: {
                                 header: "auth_response",
-                                statusCode: StatusCodes.AUTH_TOKEN_EXPIRED,
+                                authStatusCode: StatusCodes.AUTH_TOKEN_EXPIRED,
                                 action: input.data
                             }
                         };
@@ -545,12 +546,7 @@ const appMachine = createMachine(
                 const Message = input.messageModel;
                 
                 const authCode = await auth(User, userId, input.data.authToken);
-
                 const now = new Date().toISOString();
-
-                let messageId = 0;
-                const latestMessage = await Message.findOne().sort({ messageId: -1 });
-                if (latestMessage != null) messageId = latestMessage.messageId + 1;
 
                 const chat = await Chat.findOne({ chatId: chatId }).populate("users", "userId");
                 let receiverIds = [];
@@ -558,20 +554,47 @@ const appMachine = createMachine(
                 if (chat != null) receiverIds = chat.users.map(u => u.userId).filter(id => id !== input.data.body.senderId);
                 else throw new Error("Chat not found!");
 
-                await Message.create({
-                    messageId:     messageId,
-                    chatId:        input.data.body.chatId,
-                    senderId:      input.data.body.senderId,
-                    senderName:    input.data.body.senderName,
-                    text:          input.data.body.text,
-                    sentTimestamp: now,
-                
-                    receivers: receiverIds.map(id => ({
-                        userId: id,
-                        received: false,
-                        receivedTimestamp: "",
-                    })),
-                });
+                messageId = input.data.body.messageId;
+
+                try {
+                    await Message.create({
+                        messageId:               messageId,
+                        chatId:                  input.data.body.chatId,
+                        senderId:                input.data.body.senderId,
+                        senderName:              input.data.body.senderName,
+                        text:                    input.data.body.text,
+                        serverReceivedTimestamp: now,
+                        sentTimestamp:           input.data.body.sentTimestamp,
+                        
+                        receivers: receiverIds.map(id => ({
+                            userId: id,
+                            received: false,
+                            receivedTimestamp: "",
+                        })),
+                    });
+                }
+
+                catch (err) { // messageId already taken
+                    console.error("Error creating message:", err);
+                    const newMessageId = uuidv7();
+                    messageId = newMessageId;
+
+                    await Message.create({
+                        messageId:               newMessageId,
+                        chatId:                  input.data.body.chatId,
+                        senderId:                input.data.body.senderId,
+                        senderName:              input.data.body.senderName,
+                        text:                    input.data.body.text,
+                        serverReceivedTimestamp: now,
+                        sentTimestamp:           input.data.body.sentTimestamp,
+                        
+                        receivers: receiverIds.map(id => ({
+                            userId: id,
+                            received: false,
+                            receivedTimestamp: "",
+                        })),
+                    });
+                }
                 
                 const createdMessage = await Message.findOne({ messageId });
                 safeLog(createdMessage);
@@ -604,11 +627,23 @@ const appMachine = createMachine(
                     );
                 }
                 
-                return {
+                if (messageId == input.data.body.messageId) return {
                     header: "message_response",
-                    statusCode: StatusCodes.MESSAGE_RECEIVED,
+                    statusCode: StatusCodes.MESSAGE_SENT_SUCCESSFULLY,
                     body: {
-                        uId:           input.data.body.uId,
+                        messageId:     createdMessage.messageId,
+                        chatId:        createdMessage.chatId,
+                        senderId:      createdMessage.senderId,
+                        senderName:    createdMessage.senderName,
+                        text:          createdMessage.text,
+                        sentTimestamp: createdMessage.sentTimestamp,
+                    }
+                }
+
+                else return {
+                    header: "message_response",
+                    statusCode: StatusCodes.MESSAGE_ID_TAKEN,
+                    body: {
                         oldMessageId:  input.data.body.messageId,
                         newMessageId:  createdMessage.messageId,
                         chatId:        createdMessage.chatId,

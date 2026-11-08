@@ -66,7 +66,7 @@ rl.on("line", async (line) => {
 
     switch (parts[0]) {
         case "status":
-            safeLog(`Server läuft, ${wss.clients.length} Clients verbunden`);
+            safeLog(`[cmd] Server läuft, ${wss.clients.length} Clients verbunden`);
             break;
         
         case "delete_user": {
@@ -74,7 +74,7 @@ rl.on("line", async (line) => {
             
             const user = await User.findOne({ username });
             if (!user) {
-                safeLog(`User ${username} nicht gefunden`);
+                safeLog(`[cmd] User ${username} nicht gefunden`);
                 break;
             }
         
@@ -87,9 +87,9 @@ rl.on("line", async (line) => {
                     ),
                     Message.deleteMany({ senderId: user.userId }), // oder user._id, je nach Schema
                 ]);
-                safeLog(`User ${username} vollständig gelöscht`);
+                safeLog(`[cmd] User ${username} vollständig gelöscht`);
             } catch (err) {
-                safeLog(`Fehler beim Löschen von User ${username}:`, err);
+                safeLog(`[cmd] Fehler beim Löschen von User ${username}:`, err);
             }
 
             break;
@@ -100,7 +100,7 @@ rl.on("line", async (line) => {
             
             const chat = await Chat.findOne({ chatName: chatName });
             if (!chat) {
-                safeLog(`Chat ${chatName} nicht gefunden`);
+                safeLog(`[cmd] Chat ${chatName} nicht gefunden`);
                 break;
             }
 
@@ -109,9 +109,9 @@ rl.on("line", async (line) => {
                     Chat.deleteOne({ chatId: chat.chatId }),
                     Message.deleteMany({ chatId: chat._id }),
                 ]);
-                safeLog(`Chat ${chatName} vollständig gelöscht`);
+                safeLog(`[cmd] Chat ${chatName} vollständig gelöscht`);
             } catch (err) {
-                safeLog(`Fehler beim Löschen von Chat ${chatName}:`, err);
+                safeLog(`[cmd] Fehler beim Löschen von Chat ${chatName}:`, err);
             }
 
             break;
@@ -124,9 +124,9 @@ rl.on("line", async (line) => {
                     Chat.deleteMany({}),
                     Message.deleteMany({}),
                 ]);
-                safeLog(`Alle Daten vollständig gelöscht`);
+                safeLog(`[cmd] Alle Daten vollständig gelöscht`);
             } catch (err) {
-                safeLog(`Fehler beim Löschen der Daten:`, err);
+                safeLog(`[cmd] Fehler beim Löschen der Daten:`, err);
             }
 
             break;
@@ -137,11 +137,11 @@ rl.on("line", async (line) => {
                 client.close(1000, "Server reload");
             });
             
-            safeLog("Alle Clients getrennt");
+            safeLog(`[cmd] Alle Clients getrennt`);
         }
 
         default:
-            safeLog(`Unbekannter Befehl: ${input}`);
+            safeLog(`[cmd] Unbekannter Befehl: ${input}`);
     }
 
     rl.prompt();

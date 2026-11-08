@@ -540,7 +540,7 @@ class EncryptedMessageHandler {
                         }
                         
                         case 0: {
-                            const messageId = data.body.messageId;
+                            const messageId = data.messageId;
 
                             await Message.updateOne(
                                 { messageId, "receivers.userId": data.body.receiverId },

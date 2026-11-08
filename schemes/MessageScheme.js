@@ -1,12 +1,13 @@
 const mongoose = require("mongoose");
 
 const MessageScheme = new mongoose.Schema({
-    messageId:         Number,
-    chatId:            Number,
-    senderId:          String,
-    senderName:        String,
-    text:              String,
-    sentTimestamp:     String,
+    messageId:               String,
+    chatId:                  Number,
+    senderId:                String,
+    senderName:              String,
+    text:                    String,
+    serverReceivedTimestamp: String,
+    sentTimestamp:           String,
 
     receivers: [
       {
