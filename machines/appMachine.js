@@ -145,6 +145,8 @@ const appMachine = createMachine(
                     id: "addingUserToChat",
                     src: "joinChat",
                     input: ({ context }) => ({
+                        wss:          context.wss,
+
                         client:       context.client,
                         signupData:   context.signupData,
                         identifier:   context.identifier,
@@ -493,7 +495,8 @@ const appMachine = createMachine(
                     }
                 }
 
-                else if (chat.users.some((u) => u.userId === user.userId)) {
+                // chat.users sind (nicht populierte) ObjectIds → per _id vergleichen
+                else if (chat.users.some((u) => String(u?._id ?? u) === String(user._id))) {
                     return {
                         header: "join_response",
                         statusCode: StatusCodes.CHAT_ALREADY_JOINED
@@ -502,7 +505,7 @@ const appMachine = createMachine(
 
                 else {
                     chat.users.push(user._id);
-                    chat.save();
+                    await chat.save();
 
                     await chat.populate({ path: "users",  select: "userId username createdTimestamp lastSeen" });
                     safeLog(chat);
@@ -515,6 +518,24 @@ const appMachine = createMachine(
                     }));
 
                     safeLog(userList);
+
+                    // Bestehende Mitglieder (ohne den Beitretenden) über den neuen User informieren.
+                    // Nur verbundene Clients bekommen das (wie broadcast_message); Offline-Mitglieder
+                    // sehen den neuen User erst beim nächsten eigenen join_chat.
+                    const newMember = userList.find(u => u.userId === user.userId);
+                    const otherMembers = userList.filter(u => u.userId !== user.userId);
+
+                    if (input.wss && otherMembers.length > 0) {
+                        broadcast(input.wss, {
+                            header: "chat_member_joined",
+                            body: {
+                                chatId:        chat.chatId,
+                                chatName:      chat.chatName,
+                                user:          newMember,
+                                receiversList: otherMembers.map(u => ({ userId: u.userId })),
+                            }
+                        });
+                    }
 
                     return {
                         header: "join_response",

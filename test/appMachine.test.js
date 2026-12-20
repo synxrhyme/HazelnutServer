@@ -103,6 +103,7 @@ describe("appMachine — join_chat", () => {
 
     it("korrekt → 203 mit Mitgliederliste, User wird gespeichert", async () => {
         const s = await setup();
+        s.client.userId = "u-c"; // Socket des Beitretenden (sonst käme auch der Join-Broadcast hier an)
         s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
         const res = await s.reply();
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
@@ -114,19 +115,34 @@ describe("appMachine — join_chat", () => {
         assert.equal(s.Chat.rows[0].users.length, 3);
     });
 
-    it("schon Mitglied → 202, keine doppelte Mitgliedschaft", { todo: "prüft u.userId auf nicht-populierten ObjectIds → nie 202, User wird erneut angehängt" }, async () => {
+    it("schon Mitglied → 202, keine doppelte Mitgliedschaft", async () => {
         const s = await setup();
         s.send("join_chat", { chatName: "team", chatAuth: "pw" });
         assert.deepEqual(await s.reply(), { header: "join_response", statusCode: StatusCodes.CHAT_ALREADY_JOINED });
         assert.equal(s.Chat.rows[0].users.length, 2);
     });
 
-    it("bestehende Mitglieder werden über den Beitritt informiert", { todo: "kein Broadcast an bestehende Mitglieder (Abweichung 7)" }, async () => {
+    it("bestehende Mitglieder werden über den Beitritt informiert", async () => {
         const s = await setup();
         s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
         await s.reply();
         await settle();
         assert.equal(s.bobClient.sent.length, 1);
+        const msg = await s.bobClient.decrypted(0);
+        assert.equal(msg.header, "chat_member_joined");
+        assert.equal(msg.body.chatId, 0);
+        assert.equal(msg.body.chatName, "team");
+        assert.deepEqual(msg.body.user, { userId: "u-c", username: "carol", joinedTimestamp: "t-c", lastSeen: msg.body.user.lastSeen });
+        assert.deepEqual(msg.body.receiversList.map((r) => r.userId), ["u-a", "u-b"]);
+    });
+
+    it("Beitretender bekommt nur join_response, keinen chat_member_joined", async () => {
+        const s = await setup();
+        s.client.userId = "u-c"; // Alice' Socket gehört in diesem Test dem Beitretenden
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
+        await s.reply();
+        await settle();
+        assert.equal(s.client.sent.length, 1);
     });
 });
 
