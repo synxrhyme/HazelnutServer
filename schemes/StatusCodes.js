@@ -1,22 +1,40 @@
+// Einheitliche Status-Codes für ALLE Antworten (Feld `statusCode`).
+// Jede Bedeutung hat genau eine Zahl — unabhängig davon, welche Aktion beantwortet wird.
+// Gegenstück im Client: packages/hazelnut_shared/lib/status_codes.dart (muss identisch sein).
+// Zahlen sind Wire-Format: nur ergänzen, nie umnummerieren.
 const StatusCodes = Object.freeze({
-    AUTH_SUCCESS: 0, // NOT USED
+    SUCCESS: 0,
+
+    // Auth (Login, Refresh, Auth pro Nachricht)
     AUTH_USER_NOT_FOUND: 1,
-    AUTH_INVALID_TOKEN_FOR_USERID: 2,
+    AUTH_TOKEN_INVALID: 2,
     AUTH_TOKEN_EXPIRED: 3,
-    AUTH_UNKNOWN_ERROR: 4,
 
+    UNKNOWN_ERROR: 4,
+
+    // Registrierung
+    USERNAME_TAKEN: 5,
+    APP_ALREADY_REGISTERED: 6,
+
+    // create_chat
     CHAT_ALREADY_EXISTS: 100,
-    CHAT_CREATION_SUCCESSFUL: 101,
 
+    // join_chat
     CHAT_NOT_FOUND: 200,
     CHAT_WRONG_PASSWORD: 201,
     CHAT_ALREADY_JOINED: 202,
-    CHAT_JOIN_SUCCESSFUL: 203,
 
-    MESSAGE_SENT_SUCCESSFULLY: 300,
+    // new_message
     MESSAGE_ID_TAKEN: 301,
-
-    SYNC_MESSAGES_SUCCESS: 400,
 });
 
-module.exports = { StatusCodes }
+// Antwort-Header je Anfrage-Header (für Auth-/Fehlerantworten im App-State)
+const ResponseHeaders = Object.freeze({
+    create_chat:      "chat_creation_response",
+    join_chat:        "join_response",
+    new_message:      "message_response",
+    received_message: "received_message_response",
+    sync_messages:    "sync_messages_response",
+});
+
+module.exports = { StatusCodes, ResponseHeaders };

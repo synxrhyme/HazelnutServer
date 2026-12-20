@@ -2,7 +2,20 @@ const jwt = require("jsonwebtoken");
 const { createMachine, assign, fromPromise } = require("xstate");
 const { aesGcmEncrypt } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
+const { StatusCodes } = require("../schemes/StatusCodes");
 const { generateAuthToken, generateUserID, generateRefreshToken } = require("../util/TokenGeneration");
+
+async function sendEncrypted(client, payload) {
+    const enc = await aesGcmEncrypt(client.sessionKey, JSON.stringify(payload));
+    client.send(JSON.stringify({ type: "enc", iv: enc.iv, data: enc.data, tag: enc.tag }));
+}
+
+const isSuccess = ({ event }) => event.output?.statusCode === StatusCodes.SUCCESS;
+const sendOutput = ({ event, context }) => {
+    safeLog("Auth response:", event.output);
+    sendEncrypted(context.client, event.output)
+        .catch((err) => console.error("Auth-Antwort konnte nicht gesendet werden:", err));
+};
 
 const authMachine = createMachine(
     {
@@ -64,7 +77,8 @@ const authMachine = createMachine(
                             assign({
                                 signupData: ({ event }) => event.parsed?.body
                             })
-                        ]                    }
+                        ]
+                    }
                 }
             },
 
@@ -73,34 +87,16 @@ const authMachine = createMachine(
                     id: "signup",
                     src: "signup",
                     input: ({ context }) => ({
-                        client:       context.client,
                         signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
-
                         userModel:    context.userModel,
-                        messageModel: context.messageModel,
-                        chatModel:    context.chatModel,
                     }),
-                    onDone: {
-                        target: 'authenticatedThroughSignup',
-                        actions: async ({ event, context }) => {
-                            const replyPayload = event.output;
-                            safeLog("Signup successful, sending encrypted response:", replyPayload);
-
-                            const encryptedReply = await aesGcmEncrypt(
-                                context.client.sessionKey,
-                                JSON.stringify(replyPayload)
-                            );
-
-                            context.client.send(JSON.stringify({
-                                type: "enc",
-                                iv: encryptedReply.iv,
-                                data: encryptedReply.data,
-                                tag: encryptedReply.tag
-                            }));
-                        }
-                    },
+                    onDone: [
+                        // Erfolg → Client trennt und meldet sich mit den neuen Credentials neu an
+                        { guard: isSuccess, target: 'authenticatedThroughSignup', actions: sendOutput },
+                        // username_taken / app_already_registered → neuer Versuch mit auth_request
+                        { target: 'waitingForSignup', actions: sendOutput }
+                    ],
                     onError: 'error.signup'
                 }
             },
@@ -112,84 +108,15 @@ const authMachine = createMachine(
                     input: ({ context }) => ({
                         client:       context.client,
                         loginData:    context.loginData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
-
                         userModel:    context.userModel,
-                        messageModel: context.messageModel,
-                        chatModel:    context.chatModel,
                     }),
-                    onDone: {
-                        target: 'authenticated',
-                        actions: async ({ event, context }) => {
-                            const replyPayload = event.output;
-                            safeLog("Authentication finished, sending encrypted response:", replyPayload);
-
-                            const encryptedReply = await aesGcmEncrypt(
-                                context.client.sessionKey,
-                                JSON.stringify(replyPayload)
-                            );
-
-                            context.client.send(JSON.stringify({
-                                type: "enc",
-                                iv: encryptedReply.iv,
-                                data: encryptedReply.data,
-                                tag: encryptedReply.tag
-                            }));
-                        }
-                    },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: 'waitingForTokenRefresh',
-                            actions: async ({ context }) => {
-                                const replyPayload = {
-                                    header: "auth_response",
-                                    status: "token_invalid",
-                                    body: {
-                                        timestamp: Date.now()
-                                    },
-                                }
-
-                                safeLog("Token expired, sending response:", replyPayload);
-
-                                const encryptedReply = await aesGcmEncrypt(
-                                    context.client.sessionKey,
-                                    JSON.stringify(replyPayload)
-                                );
-
-                                context.client.send(JSON.stringify({
-                                    type: "enc",
-                                    iv: encryptedReply.iv,
-                                    data: encryptedReply.data,
-                                    tag: encryptedReply.tag
-                                }));
-                            }
-                        },
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_INVALID",
-                            target: 'error.tokenInvalid'
-                        },
-                        {
-                            target: 'error.authenticating'
-                        }
-                    ]
-                }
-            },
-
-            waitingForTokenRefresh: {
-                entry: () => safeLog("Waiting for refresh token request..."),
-                on: {
-                    WS_MESSAGE_ENCRYPTED: {
-                        guard: ({ event }) => event.parsed?.header === "refresh_request",
-                        target: "tokenRefresh",
-                        actions: [
-                            () => safeLog("Received refresh token, processing..."),
-                            assign({
-                                tokenRefreshData: ({ event }) => event.parsed?.body
-                            })
-                        ]
-                    }
+                    onDone: [
+                        { guard: isSuccess, target: 'authenticated', actions: sendOutput },
+                        // Token abgelaufen/ungültig → Client schickt refresh_request; User unbekannt → Client meldet ab
+                        { target: 'idle', actions: sendOutput }
+                    ],
+                    onError: 'error.authenticating'
                 }
             },
 
@@ -197,98 +124,41 @@ const authMachine = createMachine(
                 invoke: {
                     id: "tokenRefresh",
                     src: fromPromise(async ({ input }) => {
-                        // -- REFRESH TOKEN KÖNNTE GEKLAUT SEIN - TODO
+                        // -- REFRESH TOKEN KÖNNTE GEKLAUT SEIN - TODO (body.token wird nicht geprüft)
                         const User = input.userModel;
-                        
-                        const userId = input.tokenRefreshData.userId;
-                        const user = await User.findOne({ userId });
-                    
+
+                        const userId = input.tokenRefreshData?.userId;
+                        // Ohne userId würde Mongoose {userId: undefined} zu {} machen → erster User!
+                        const user = (typeof userId === "string" && userId !== "") ? await User.findOne({ userId }) : null;
                         const now = new Date().toISOString();
-                    
+
                         if (user == null) {
                             return {
                                 header: "refresh_response",
-                                status: "user_invalid",
-                                body: {
-                                    timestamp: now,
-                                }
-                            }
+                                statusCode: StatusCodes.AUTH_USER_NOT_FOUND,
+                                body: { timestamp: now }
+                            };
                         }
-                    
-                        else if (user.userId === userId) {
-                            const newAuthToken = generateAuthToken(userId, input.jwtSecretKey);
-                    
-                            return {
-                                header: "refresh_response",
-                                status: "success",
-                                body: {
-                                    authToken: newAuthToken,
-                                    timestamp: now
-                                }
+
+                        return {
+                            header: "refresh_response",
+                            statusCode: StatusCodes.SUCCESS,
+                            body: {
+                                authToken: generateAuthToken(userId, input.jwtSecretKey),
+                                timestamp: now
                             }
-                        }
+                        };
                     }),
                     input: ({ context }) => ({
-                        client:           context.client,
                         tokenRefreshData: context.tokenRefreshData,
-                        identifier:       context.identifier,
                         jwtSecretKey:     context.jwtSecretKey,
-
                         userModel:        context.userModel,
-                        messageModel:     context.messageModel,
-                        chatModel:        context.chatModel,
                     }),
                     onDone: {
                         target: 'idle',
-                        actions: async ({ event, context }) => {
-                            const replyPayload = event.output;
-                            safeLog("Refresh finished, sending encrypted response:", replyPayload);
-
-                            const encryptedReply = await aesGcmEncrypt(
-                                context.client.sessionKey,
-                                JSON.stringify(replyPayload)
-                            );
-
-                            context.client.send(JSON.stringify({
-                                type: "enc",
-                                iv: encryptedReply.iv,
-                                data: encryptedReply.data,
-                                tag: encryptedReply.tag
-                            }));
-                        }
+                        actions: sendOutput
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "USER_INVALID",
-                            target: 'error.refreshUserInvalid',
-                            actions: async ({ context }) => {
-                                const replyPayload = {
-                                    header: "refresh_response",
-                                    status: "user_invalid",
-                                    body: {
-                                        timestamp: now,
-                                    }
-                                }
-
-                                safeLog("Refresh user invalid, sending encrypted response:", replyPayload);
-
-                                const encryptedReply = await aesGcmEncrypt(
-                                    context.client.sessionKey,
-                                    JSON.stringify(replyPayload)
-                                );
-
-                                context.client.send(JSON.stringify({
-                                    type: "enc",
-                                    iv: encryptedReply.iv,
-                                    data: encryptedReply.data,
-                                    tag: encryptedReply.tag
-                                }));
-                            }
-                        },
-                        {
-                            target: 'error.refresh'
-                        }
-                    ]
+                    onError: 'error.refresh'
                 }
             },
 
@@ -308,9 +178,7 @@ const authMachine = createMachine(
                     unknownRequest:     {},
                     signup:             {},
                     authenticating:     {},
-                    tokenInvalid:       {},
                     refresh:            {},
-                    refreshUserInvalid: {},
                 },
                 entry: ({ context, self }) => {
                     console.error("Auth Fehler:", self.getSnapshot().value);
@@ -331,22 +199,22 @@ const authMachine = createMachine(
                     if (findUsername !== null) {
                         return {
                             header: "registration_response",
-                            status: "username_taken",
+                            statusCode: StatusCodes.USERNAME_TAKEN,
                         }
                     }
 
                     const findFcmToken = await User.findOne({ fcmToken: input.signupData.fcmToken });
-                
+
                     if (findFcmToken !== null) {
                         return {
                             header: "registration_response",
-                            status: "app_already_registered",
+                            statusCode: StatusCodes.APP_ALREADY_REGISTERED,
                         }
                     }
 
                     const now = new Date().toISOString();
                     const userId = generateUserID(input.signupData.fcmToken);
-                
+
                     await User.create({
                         userId:           userId,
                         username:         input.signupData.username,
@@ -354,13 +222,13 @@ const authMachine = createMachine(
                         refreshToken:     generateRefreshToken(),
                         createdTimestamp: now,
                     });
-                
+
                     const createdUser = await User.findOne({ userId });
                     safeLog("Created user: " + createdUser);
-                
+
                     return {
                         header: "registration_response",
-                        status: "success",
+                        statusCode: StatusCodes.SUCCESS,
                         body: {
                             userId:            createdUser.userId,
                             username:          createdUser.username,
@@ -377,79 +245,48 @@ const authMachine = createMachine(
             }),
 
             authenticating: fromPromise(async ({ input }) => {
-                safeLog("Autheticating...")
+                safeLog("Autheticating...");
+                const response = (statusCode) => ({
+                    header: "auth_response",
+                    statusCode,
+                    body: { timestamp: Date.now() }
+                });
+
+                let payload;
                 try {
-                    const User = input.userModel;
-                    const payload = jwt.verify(input.loginData?.authToken, input.jwtSecretKey);
-                    const userId = input.loginData?.userId;
-                    
-                    if (payload.userId !== userId) {
-                        safeLog("Token passt nicht zu UserID.");
-                    
-                        return {
-                            header: "auth_response",
-                            status: "token_invalid",
-                            body: {
-                                timestamp: Date.now()
-                            },
-                        }
-                    }
-                
-                    else if (payload.userId === userId) {
-                        const user = await User.findOne({ userId });
-                    
-                        if (user == null) {
-                            safeLog("User nicht gefunden.");
-                        
-                            return {
-                                header: "auth_response",
-                                status: "user_invalid",
-                                body: {
-                                    timestamp: Date.now()
-                                },
-                            }
-                        }
-                    
-                        else if (user.userId === userId) {
-                            input.client.userId = userId;
-                            input.client.ready = true;
-
-                            await User.updateOne(
-                                { userId: userId },
-                                { $set: { online: true } }
-                            );
-
-                            return {
-                                header: "auth_response",
-                                status: "valid",
-                                body: {
-                                    timestamp: Date.now()
-                                }
-                            }
-                        }
-                    }   
+                    payload = jwt.verify(input.loginData?.authToken, input.jwtSecretKey);
+                } catch (err) {
+                    if (err.name === "TokenExpiredError") return response(StatusCodes.AUTH_TOKEN_EXPIRED);
+                    if (err.name === "JsonWebTokenError") return response(StatusCodes.AUTH_TOKEN_INVALID);
+                    throw err;
                 }
 
-                catch (err) {
-                    if (err.name === "TokenExpiredError") {
-                        throw Object.assign(new Error("TokenExpired"), { code: "TOKEN_EXPIRED" });
-                    }
-                    
-                    else if (err.name === "JsonWebTokenError") {
-                        throw Object.assign(new Error("TokenInvalid"), { code: "TOKEN_INVALID" });
-                    }
-                    
-                    else {
-                        throw err;
-                    }
+                const userId = input.loginData?.userId;
+
+                if (payload.userId !== userId) {
+                    safeLog("Token passt nicht zu UserID.");
+                    return response(StatusCodes.AUTH_TOKEN_INVALID);
                 }
+
+                const User = input.userModel;
+                const user = await User.findOne({ userId });
+
+                if (user == null) {
+                    safeLog("User nicht gefunden.");
+                    return response(StatusCodes.AUTH_USER_NOT_FOUND);
+                }
+
+                input.client.userId = userId;
+                input.client.ready = true;
+
+                await User.updateOne(
+                    { userId: userId },
+                    { $set: { online: true } }
+                );
+
+                return response(StatusCodes.SUCCESS);
             }),
         },
-
-        guards: {
-            isSignupRequest: ({ context }) => context.isSignupRequest,
-            isLoginRequest:  ({ context }) => context.isLoginRequest,
-        }
     }
 );
 

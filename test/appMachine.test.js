@@ -1,0 +1,325 @@
+const { req, JWT_SECRET, ID, pushes, resetCaptures } = require("./helpers/setup");
+const { describe, it, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const jwt = require("jsonwebtoken");
+
+const { appMachine } = req("machines/appMachine.js");
+const { StatusCodes } = req("schemes/StatusCodes.js");
+const { generateAuthToken } = req("util/TokenGeneration.js");
+const { createModels } = require("./helpers/fakeModel");
+const { FakeClient, fakeWss, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
+
+beforeEach(resetCaptures);
+
+async function setup({ uniqueMessageId = false, chat = true } = {}) {
+    const models = createModels({ uniqueMessageId });
+    const { User, Chat } = models;
+    const alice = await User.create({ userId: "u-a", username: "alice", fcmToken: "fcm-a", createdTimestamp: "t-a" });
+    const bob = await User.create({ userId: "u-b", username: "bob", fcmToken: "fcm-b", createdTimestamp: "t-b" });
+    await User.create({ userId: "u-c", username: "carol", fcmToken: "fcm-c", createdTimestamp: "t-c" });
+    if (chat) {
+        await Chat.create({ chatId: 0, chatName: "team", chatAuth: "pw", users: [alice._id, bob._id], createdById: "u-a", createdByName: "alice", createdTimestamp: "t0" });
+    }
+
+    const client = new FakeClient({ userId: "u-a", ready: true });
+    const bobClient = new FakeClient({ userId: "u-b", ready: true });
+    const wss = fakeWss([client, bobClient]);
+    const { actor, errors } = startActor(appMachine, {
+        wss, client, jwtSecretKey: JWT_SECRET, identifier: ID,
+        userModel: models.User, messageModel: models.Message, chatModel: models.Chat,
+    });
+
+    const tokens = { "u-a": generateAuthToken("u-a", JWT_SECRET), "u-b": generateAuthToken("u-b", JWT_SECRET), "u-c": generateAuthToken("u-c", JWT_SECRET) };
+    const send = (header, body, { userId = "u-a", authToken = tokens[userId], extra = {} } = {}) =>
+        actor.send({ type: "WS_MESSAGE_ENCRYPTED", parsed: { header, body, userId, authToken, ...extra } });
+
+    /** Wartet auf die n-te Antwort und darauf, dass die Machine wieder in idle ist. */
+    const reply = async (n = 1) => {
+        await until(() => client.sent.length >= n && (stateOf(actor) === '"idle"' || statusOf(actor) !== "active"), { label: `${n}. Antwort` });
+        return client.decrypted(n - 1);
+    };
+    const closedWith = async (errorState) => {
+        await until(() => statusOf(actor) !== "active", { label: "Abbruch" });
+        assert.equal(client.closed, true);
+        assert.equal(statusOf(actor), "error", `Fehlerpfad error.${errorState}`);
+    };
+    return { ...models, alice, bob, client, bobClient, actor, errors, send, reply, closedWith, tokens };
+}
+
+const msgBody = (over = {}) => ({
+    messageId: "0190a000-0000-7000-8000-000000000001", chatId: 0, senderId: "u-a", senderName: "alice",
+    text: "Hallo", sentTimestamp: "2026-11-30T10:00:00.000Z", ...over,
+});
+
+describe("appMachine — create_chat", () => {
+    it("neuer Name → 101 mit Chatdaten, chatId startet bei 0", async () => {
+        const s = await setup({ chat: false });
+        s.send("create_chat", { chatName: "neu", chatAuth: "geheim" });
+        const res = await s.reply();
+        assert.equal(res.header, "chat_creation_response");
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.deepEqual({ ...res.body, createdTimestamp: undefined }, {
+            chatId: 0, chatName: "neu", chatAuth: "geheim", createdById: "u-a", createdByName: "alice", createdTimestamp: undefined,
+        });
+        assert.ok(!Number.isNaN(Date.parse(res.body.createdTimestamp)));
+        assert.equal(stateOf(s.actor), '"idle"');
+    });
+
+    it("chatId zählt hoch (höchste + 1)", async () => {
+        const s = await setup();
+        s.send("create_chat", { chatName: "zwei", chatAuth: "x" });
+        assert.equal((await s.reply(1)).body.chatId, 1);
+        s.send("create_chat", { chatName: "drei", chatAuth: "x" });
+        assert.equal((await s.reply(2)).body.chatId, 2);
+    });
+
+    it("existierender Name → 100, kein neuer Chat", async () => {
+        const s = await setup();
+        s.send("create_chat", { chatName: "team", chatAuth: "x" });
+        assert.deepEqual(await s.reply(), { header: "chat_creation_response", statusCode: StatusCodes.CHAT_ALREADY_EXISTS });
+        assert.equal(s.Chat.rows.length, 1);
+    });
+
+    it("Ersteller ist danach Mitglied des Chats", { todo: "users bleibt leer → Ersteller bekommt keine Broadcasts/Pushes, bis er selbst joint" }, async () => {
+        const s = await setup({ chat: false });
+        s.send("create_chat", { chatName: "neu", chatAuth: "x" });
+        await s.reply();
+        assert.deepEqual(s.Chat.rows[0].users, [s.alice._id]);
+    });
+});
+
+describe("appMachine — join_chat", () => {
+    it("unbekannter Chat → 200", async () => {
+        const s = await setup();
+        s.send("join_chat", { chatName: "gibtsnicht", chatAuth: "pw" });
+        assert.deepEqual(await s.reply(), { header: "join_response", statusCode: StatusCodes.CHAT_NOT_FOUND });
+    });
+
+    it("falsches Passwort → 201", async () => {
+        const s = await setup();
+        s.send("join_chat", { chatName: "team", chatAuth: "falsch" }, { userId: "u-c" });
+        assert.deepEqual(await s.reply(), { header: "join_response", statusCode: StatusCodes.CHAT_WRONG_PASSWORD });
+    });
+
+    it("korrekt → 203 mit Mitgliederliste, User wird gespeichert", async () => {
+        const s = await setup();
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
+        const res = await s.reply();
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.equal(res.body.chatId, 0);
+        assert.equal(res.body.chatName, "team");
+        assert.deepEqual(res.body.users.map((u) => u.userId), ["u-a", "u-b", "u-c"]);
+        assert.deepEqual(Object.keys(res.body.users[0]).sort(), ["joinedTimestamp", "lastSeen", "userId", "username"]);
+        assert.equal(res.body.users[2].joinedTimestamp, "t-c", "joinedTimestamp = createdTimestamp des Users");
+        assert.equal(s.Chat.rows[0].users.length, 3);
+    });
+
+    it("schon Mitglied → 202, keine doppelte Mitgliedschaft", { todo: "prüft u.userId auf nicht-populierten ObjectIds → nie 202, User wird erneut angehängt" }, async () => {
+        const s = await setup();
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" });
+        assert.deepEqual(await s.reply(), { header: "join_response", statusCode: StatusCodes.CHAT_ALREADY_JOINED });
+        assert.equal(s.Chat.rows[0].users.length, 2);
+    });
+
+    it("bestehende Mitglieder werden über den Beitritt informiert", { todo: "kein Broadcast an bestehende Mitglieder (Abweichung 7)" }, async () => {
+        const s = await setup();
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
+        await s.reply();
+        await settle();
+        assert.equal(s.bobClient.sent.length, 1);
+    });
+});
+
+describe("appMachine — new_message", () => {
+    it("speichert, antwortet 300, broadcastet an Empfänger und pusht", async () => {
+        const s = await setup();
+        s.send("new_message", msgBody());
+        const res = await s.reply();
+
+        assert.equal(res.header, "message_response");
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.deepEqual(res.body, msgBody());
+
+        const stored = s.Message.rows[0];
+        assert.equal(stored.messageId, msgBody().messageId);
+        assert.deepEqual(stored.receivers.map((r) => r.userId), ["u-b"], "Sender ist kein Empfänger");
+        assert.equal(stored.receivers[0].received, false);
+        assert.ok(!Number.isNaN(Date.parse(stored.serverReceivedTimestamp)));
+
+        await until(() => s.bobClient.sent.length === 1, { label: "Broadcast an bob" });
+        const bc = await s.bobClient.decrypted(0);
+        assert.equal(bc.header, "broadcast_message");
+        assert.deepEqual({ ...bc.body, receiversList: undefined }, { ...msgBody(), receiversList: undefined });
+        assert.deepEqual(bc.body.receiversList.map((r) => r.userId), ["u-b"]);
+
+        await until(() => pushes.sent.length === 1, { label: "Push an bob" });
+        assert.equal(pushes.sent[0].token, "fcm-b");
+        assert.deepEqual(pushes.sent[0].data, { type: "new_message", chatName: "team", chatId: "0", sentTimestamp: msgBody().sentTimestamp });
+
+        assert.equal(s.client.sent.length, 1, "Sender bekommt keinen Broadcast");
+    });
+
+    it("unbekannter Chat → Verbindung wird geschlossen", async () => {
+        const s = await setup();
+        s.send("new_message", msgBody({ chatId: 99 }));
+        await s.closedWith("handlingNewMessage");
+    });
+
+    it("doppelte messageId (bei unique-Index) → 301 mit alter und neuer ID", async () => {
+        const s = await setup({ uniqueMessageId: true });
+        s.send("new_message", msgBody());
+        await s.reply(1);
+        s.send("new_message", msgBody({ text: "zweite" }));
+        const res = await s.reply(2);
+        assert.equal(res.statusCode, StatusCodes.MESSAGE_ID_TAKEN);
+        assert.equal(res.body.oldMessageId, msgBody().messageId);
+        assert.notEqual(res.body.newMessageId, msgBody().messageId);
+        assert.match(res.body.newMessageId, /^[0-9a-f-]{36}$/);
+        assert.equal(res.body.text, "zweite");
+        assert.equal(s.Message.rows.length, 2);
+    });
+
+    it("Nicht-Mitglieder dürfen nicht in einen Chat schreiben", { todo: "Chat-Mitgliedschaft wird nicht geprüft" }, async () => {
+        const s = await setup();
+        s.send("new_message", msgBody({ senderId: "u-c", senderName: "carol" }), { userId: "u-c" });
+        await until(() => s.client.sent.length === 1 || statusOf(s.actor) !== "active", { label: "Reaktion" });
+        assert.equal(s.Message.rows.length, 0);
+    });
+
+    it("senderId muss zum authentifizierten User passen", { todo: "body.senderId wird nicht gegen userId geprüft → Absender fälschbar" }, async () => {
+        const s = await setup();
+        s.send("new_message", msgBody({ senderId: "u-b", senderName: "bob" }));
+        await until(() => s.client.sent.length === 1 || statusOf(s.actor) !== "active", { label: "Reaktion" });
+        assert.equal(s.Message.rows.length, 0);
+    });
+});
+
+describe("appMachine — received_message / sync_messages", () => {
+    async function withMessage() {
+        const s = await setup();
+        s.send("new_message", msgBody());
+        await s.reply(1);
+        return s;
+    }
+
+    it("received_message (Server-Format body.messageId + body.receiverId) markiert als empfangen", async () => {
+        const s = await withMessage();
+        s.send("received_message", { messageId: msgBody().messageId, receiverId: "u-b" }, { userId: "u-b" });
+        await until(() => s.Message.rows[0].receivers[0].received === true && stateOf(s.actor) === '"idle"', { label: "markiert" });
+        const r = s.Message.rows[0].receivers[0];
+        assert.ok(!Number.isNaN(Date.parse(r.receivedTimestamp)));
+    });
+
+    it("received_message im Client-Format (messageId top-level) funktioniert", { todo: "Abweichung 4: body ist undefined → TypeError, Verbindung wird geschlossen" }, async () => {
+        const s = await withMessage();
+        s.actor.send({ type: "WS_MESSAGE_ENCRYPTED", parsed: { header: "received_message", messageId: msgBody().messageId, userId: "u-b", authToken: s.tokens["u-b"] } });
+        await settle(50);
+        assert.equal(s.client.closed, false);
+        assert.equal(s.Message.rows[0].receivers[0].received, true);
+    });
+
+    it("received_message bekommt keine Antwort (auch keinen leeren Frame)", async () => {
+        const s = await withMessage();
+        s.send("received_message", { messageId: msgBody().messageId, receiverId: "u-b" }, { userId: "u-b" });
+        await until(() => stateOf(s.actor) === '"idle"' && s.Message.rows[0].receivers[0].received, { label: "idle" });
+        await settle(20);
+        assert.equal(s.client.sent.length, 1);
+    });
+
+    it("sync_messages liefert nur nicht empfangene Nachrichten des Users", async () => {
+        const s = await withMessage();
+        s.send("new_message", msgBody({ messageId: "0190a000-0000-7000-8000-000000000002", text: "zwei" }));
+        await s.reply(2);
+        s.send("received_message", { messageId: msgBody().messageId, receiverId: "u-b" }, { userId: "u-b" });
+        await until(() => s.Message.rows[0].receivers[0].received && stateOf(s.actor) === '"idle"', { label: "received" });
+
+        s.send("sync_messages", {}, { userId: "u-b" });
+        const res = await s.reply(3);
+        assert.equal(res.header, "sync_messages_response");
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.deepEqual(res.body.messages.map((m) => m.text), ["zwei"]);
+        assert.ok("_id" in res.body.messages[0] && "receivers" in res.body.messages[0], "rohe DB-Dokumente");
+    });
+
+    it("sync_messages für den Sender liefert nichts", async () => {
+        const s = await withMessage();
+        s.send("sync_messages", {});
+        assert.deepEqual((await s.reply(2)).body.messages, []);
+    });
+});
+
+describe("appMachine — Auth pro Nachricht", () => {
+    const expired = () => jwt.sign({ userId: "u-a", exp: Math.floor(Date.now() / 1000) - 5 }, JWT_SECRET);
+    const cases = [
+        ["abgelaufener Token", () => ({ authToken: expired() }), StatusCodes.AUTH_TOKEN_EXPIRED],
+        ["kaputter Token", () => ({ authToken: "kaputt" }), StatusCodes.AUTH_TOKEN_INVALID],
+        ["Token eines anderen Users", (s) => ({ authToken: s.tokens["u-b"] }), StatusCodes.AUTH_TOKEN_INVALID],
+        ["unbekannter User", () => ({ userId: "ghost", authToken: generateAuthToken("ghost", JWT_SECRET) }), StatusCodes.AUTH_USER_NOT_FOUND],
+    ];
+
+    for (const [name, creds, code] of cases) {
+        it(`${name} → Antwort-Header der Aktion, statusCode ${code}, action ohne Credentials, dann authRequired`, async () => {
+            const s = await setup();
+            s.send("create_chat", { chatName: "x", chatAuth: "y" }, creds(s));
+            await until(() => statusOf(s.actor) !== "active", { label: "Ende" });
+
+            assert.equal(statusOf(s.actor), "done");
+            assert.equal(stateOf(s.actor), '"authRequired"');
+            assert.deepEqual(await s.client.decrypted(0), {
+                header: "chat_creation_response",
+                statusCode: code,
+                action: { header: "create_chat", body: { chatName: "x", chatAuth: "y" } },
+            });
+            assert.equal(s.Chat.rows.length, 1, "kein Chat angelegt");
+            assert.equal(s.client.closed, false, "Verbindung bleibt für den Refresh offen");
+        });
+    }
+
+    for (const [header, responseHeader] of [["join_chat", "join_response"], ["new_message", "message_response"], ["received_message", "received_message_response"], ["sync_messages", "sync_messages_response"]]) {
+        it(`${header} mit abgelaufenem Token → Header ${responseHeader}`, async () => {
+            const s = await setup();
+            s.send(header, {}, { authToken: expired() });
+            await until(() => s.client.sent.length === 1, { label: "Antwort" });
+            const res = await s.client.decrypted(0);
+            assert.equal(res.header, responseHeader);
+            assert.equal(res.statusCode, StatusCodes.AUTH_TOKEN_EXPIRED);
+        });
+    }
+
+    it("DB-Fehler bei der Auth → UNKNOWN_ERROR, Machine bleibt in idle", async () => {
+        const s = await setup();
+        const origFindOne = s.User.findOne.bind(s.User);
+        s.User.findOne = () => { throw new Error("db down"); };
+        s.send("create_chat", { chatName: "x", chatAuth: "y" });
+        await until(() => s.client.sent.length === 1 && stateOf(s.actor) === '"idle"', { label: "Antwort" });
+        assert.equal((await s.client.decrypted(0)).statusCode, StatusCodes.UNKNOWN_ERROR);
+        s.User.findOne = origFindOne;
+    });
+});
+
+describe("appMachine — Routing & Ablauf", () => {
+    it("unbekannter Header → Verbindung wird geschlossen", async () => {
+        const s = await setup();
+        s.send("foo", {});
+        await s.closedWith("unknownRequest");
+    });
+
+    it("mehrere Befehle nacheinander werden alle beantwortet", async () => {
+        const s = await setup({ chat: false });
+        s.send("create_chat", { chatName: "a", chatAuth: "x" });
+        await s.reply(1);
+        s.send("join_chat", { chatName: "a", chatAuth: "x" });
+        assert.equal((await s.reply(2)).statusCode, StatusCodes.SUCCESS);
+        s.send("new_message", msgBody());
+        assert.equal((await s.reply(3)).statusCode, StatusCodes.SUCCESS);
+    });
+
+    it("schnell hintereinander gesendete Befehle gehen nicht verloren", { todo: "Events außerhalb von idle werden verworfen (keine Queue) — z. B. mehrere received_message nach einem Sync" }, async () => {
+        const s = await setup({ chat: false });
+        s.send("create_chat", { chatName: "a", chatAuth: "x" });
+        s.send("create_chat", { chatName: "b", chatAuth: "x" });
+        await until(() => s.client.sent.length >= 1 && stateOf(s.actor) === '"idle"', { label: "erste Antwort" });
+        await settle(50);
+        assert.equal(s.Chat.rows.length, 2);
+    });
+});

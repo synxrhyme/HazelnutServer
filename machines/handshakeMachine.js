@@ -2,6 +2,7 @@ const { createMachine, assign, fromPromise } = require("xstate");
 const { safeLog } = require("../util/ServerControl");
 const crypto = require("node:crypto");
 const { deriveAesKey, aesGcmEncrypt } = require("../util/CryptUtils");
+const { StatusCodes } = require("../schemes/StatusCodes");
 
 const handshakeMachine = createMachine(
     {
@@ -49,16 +50,23 @@ const handshakeMachine = createMachine(
                     //() => safeLog("Verifying Client Payload..."),
                     assign({
                         clientEd25519PublicKey: ({ context }) => {
-                            const rawPubKey = Buffer.from(context.data.publicKey, "base64");
+                            try {
+                                // Ed25519-Key des Clients (authPublicKey), NICHT der ML-KEM-Key (publicKey)
+                                const rawPubKey = Buffer.from(context.data.authPublicKey ?? "", "base64");
+                                if (rawPubKey.length !== 32) return null;
 
-                            const spkiHeader = Buffer.from("302a300506032b6570032100", "hex");
-                            const spkiKey = Buffer.concat([spkiHeader, rawPubKey]);
+                                const spkiHeader = Buffer.from("302a300506032b6570032100", "hex");
+                                const spkiKey = Buffer.concat([spkiHeader, rawPubKey]);
 
-                            return crypto.createPublicKey({
-                                key: spkiKey,
-                                format: "der",
-                                type: "spki",
-                            });
+                                return crypto.createPublicKey({
+                                    key: spkiKey,
+                                    format: "der",
+                                    type: "spki",
+                                });
+                            } catch (error) {
+                                console.error("Invalid client Ed25519 public key:", error);
+                                return null;
+                            }
                         }
                     }),
                     assign({
@@ -86,7 +94,7 @@ const handshakeMachine = createMachine(
                 ],
                 always: [
                     {
-                        cond: ({ context }) => context.clientIsVerifiedInitial,
+                        guard: ({ context }) => context.clientIsVerifiedInitial === true,
                         target: 'loadingLibs'
                     },
                     {
@@ -120,7 +128,7 @@ const handshakeMachine = createMachine(
                 //entry: () => safeLog("Validating ID..."),
                 always: [
                     {
-                        cond: 'isValidID',
+                        guard: 'isValidID',
                         target: 'generatingKeys'
                     },
                     { target: 'IDNoMatchError' }
@@ -241,7 +249,7 @@ const handshakeMachine = createMachine(
                         replyPayload: ({ context }) => {
                             return {
                                 type: "key_exchange_response",
-                                status: "success",
+                                statusCode: StatusCodes.SUCCESS,
                                 body: {
                                     ciphertext:        Buffer.from(context.ciphertext).toString("base64"),
                                     mldsaPublicKeyRaw: Buffer.from(context.mldsaKeypair.publicKey).toString("base64"),
@@ -293,25 +301,28 @@ const handshakeMachine = createMachine(
                     //() => safeLog("Validating confirmation from client..."),
                     assign({
                         clientIsVerifiedConfirm: ({ context }) => {
-                            const messageToVerify = Buffer.concat([
-                                Buffer.from(context.keyConfirmationMessage.hash, "base64"),
-                                Buffer.from(context.keyConfirmationMessage.timestamp.toString(), "utf-8")
-                            ]);
+                            try {
+                                const messageToVerify = Buffer.concat([
+                                    Buffer.from(context.keyConfirmationMessage.hash, "base64"),
+                                    Buffer.from(context.keyConfirmationMessage.timestamp.toString(), "utf-8")
+                                ]);
 
-                            const isValid = crypto.verify(
-                                null,
-                                messageToVerify,
-                                context.clientEd25519PublicKey,
-                                Buffer.from(context.keyConfirmationMessage.signature, "base64")
-                            );
-
-                            return isValid;
+                                return crypto.verify(
+                                    null,
+                                    messageToVerify,
+                                    context.clientEd25519PublicKey,
+                                    Buffer.from(context.keyConfirmationMessage.signature, "base64")
+                                );
+                            } catch (error) {
+                                console.error("Error occurred while verifying key confirmation:", error);
+                                return false;
+                            }
                         }
                     })
                 ],
                 always: [
                     {
-                        cond: "isValidConfirmation",
+                        guard: "isValidConfirmation",
                         target: "checkingConfirmationHash",
                         actions: ({ context }) => {
                             //safeLog("Message signature valid, checking confirmation hash...");
@@ -328,7 +339,7 @@ const handshakeMachine = createMachine(
             checkingConfirmationHash: {
                 always: [
                     {
-                        cond: "isValidHash",
+                        guard: "isValidHash",
                         target: "informingClientOfSuccess",
                         actions: ({ context }) => {
                             //safeLog("Confirmation valid, imforming client...");
@@ -347,7 +358,7 @@ const handshakeMachine = createMachine(
                     src: fromPromise(async ({ input }) => {
                         const successMessage = {
                             header: "handshake_response",
-                            status: "success"
+                            statusCode: StatusCodes.SUCCESS
                         };
 
                         const enc = await aesGcmEncrypt(input.sessionKey, JSON.stringify(successMessage));
@@ -420,7 +431,7 @@ const handshakeMachine = createMachine(
             derivingKey: fromPromise(async ({ input }) => {
                 try {
                     const key = await deriveAesKey(Buffer.from(input.sharedSecret));
-                    const algo = crypto.createHash('sha512');
+                    const algo = crypto.createHash('sha256');
                     algo.update(key);
                     const hash = algo.digest('base64');
                     return { key, hash };
@@ -442,13 +453,14 @@ const handshakeMachine = createMachine(
 
         guards: {
             isValidID: ({ context }) => {
-                const algo = crypto.createHash('sha512');
-                algo.update(context.identifier);
-                const hash = algo.digest('base64');
+                if (!context.identifier || typeof context.data?.id !== "string") return false;
+                const hash = crypto.createHash('sha256').update(context.identifier, 'utf8').digest('base64');
                 return context.data.id === hash;
             },
             isValidConfirmation: ({ context }) => context.clientIsVerifiedConfirm === true,
-            isValidHash: ({ context, event }) => event.hash?.toString() === context.aesKeyHash
+            isValidHash: ({ context }) =>
+                typeof context.keyConfirmationMessage?.hash === "string" &&
+                context.keyConfirmationMessage.hash === context.aesKeyHash
         }
     }
 );

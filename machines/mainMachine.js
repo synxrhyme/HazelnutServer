@@ -116,9 +116,15 @@ const mainMachine = createMachine(
                         messageModel: context.messageModel,
                         chatModel:    context.chatModel,
                     }),
+                    // appMachine endet in 'authRequired' (Token abgelaufen/ungültig, User unbekannt)
+                    // → zurück in die Auth-Phase, damit refresh_request/Login bedient werden
+                    onDone: {
+                        target: 'auth',
+                        actions: () => safeLog("Re-Authentifizierung nötig, zurück zu auth...")
+                    },
                     onError: {
                         target: 'error.app',
-                        actions: ({ event }) => console.error("authMachine Fehler:", event.error)
+                        actions: ({ event }) => console.error("appMachine Fehler:", event.error)
                     }
                 },
                 on: {

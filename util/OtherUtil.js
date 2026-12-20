@@ -11,13 +11,16 @@ async function auth(userModel, userId, token) {
         if (user == null) return StatusCodes.AUTH_USER_NOT_FOUND;
 
         const payload = jwt.verify(token, JWT_SECRET_KEY);
-        if (payload.userId !== userId) return StatusCodes.AUTH_INVALID_TOKEN_FOR_USERID;
+        if (payload.userId !== userId) return StatusCodes.AUTH_TOKEN_INVALID;
 
-        return StatusCodes.AUTH_SUCCESS
+        return StatusCodes.SUCCESS;
     }
 
     catch (err) {
         if (err.name === "TokenExpiredError") return StatusCodes.AUTH_TOKEN_EXPIRED;
+        if (err.name === "JsonWebTokenError") return StatusCodes.AUTH_TOKEN_INVALID;
+        console.error("auth() Fehler:", err);
+        return StatusCodes.UNKNOWN_ERROR;
     }
 }
 

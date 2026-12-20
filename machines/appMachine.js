@@ -1,9 +1,9 @@
 const { uuidv7 } = require("uuidv7");
-const { createMachine, fromPromise, assign, sendParent } = require("xstate");
+const { createMachine, fromPromise, assign } = require("xstate");
 const { sendPushNotification, auth, broadcast } = require("../util/OtherUtil");
 const { aesGcmEncrypt } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
-const { StatusCodes } = require("../schemes/StatusCodes");
+const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
 
 const appMachine = createMachine(
     {
@@ -48,10 +48,19 @@ const appMachine = createMachine(
                             }),
                             onDone: [
                                 {
+                                    // Token abgelaufen/ungültig, User unbekannt → Antwort senden,
+                                    // dann zurück in die Auth-Phase (dort wird refresh_request bedient)
+                                    guard: ({ event }) => event.output.returnToAuth === true,
+                                    target: "#app.sendingTokenExpired",
+                                    actions: assign({
+                                        pendingPayload: ({ event }) => event.output.payload
+                                    })
+                                },
+                                {
                                     guard: ({ event }) => event.output.needsResponse === true,
                                     target: "#app.sendingResponse",
                                     actions: assign({
-                                        pendingPayload: ({ event }) => event.output.action
+                                        pendingPayload: ({ event }) => event.output.payload
                                     })
                                 },
                                 {
@@ -292,18 +301,22 @@ const appMachine = createMachine(
                         client:  context.client,
                         payload: context.pendingPayload
                     }),
-                    onDone: {
-                        actions: sendParent({ type: 'TOKEN_EXPIRED' }),
-                        target: 'idle'
-                    },
-                    onError: { target: 'idle' }
+                    // Final → mainMachine wechselt per onDone zurück in die Auth-Phase
+                    onDone:  { target: 'authRequired' },
+                    onError: { target: 'error.sendingResponseError' }
                 }
+            },
+
+            authRequired: {
+                type: 'final'
             },
 
             sendingResponse: {
                 invoke: {
                     src: fromPromise(async ({ input }) => {
                         const replyPayload = input.payload;
+                        // Befehle ohne fachliche Antwort (received_message) senden nichts
+                        if (replyPayload == null) return;
                         safeLog("Command finished, sending encrypted response:", replyPayload);
 
                         const encryptedReply = await aesGcmEncrypt(
@@ -356,47 +369,29 @@ const appMachine = createMachine(
                 safeLog("authenticating:", input.data);
                 
                 const User = input.userModel;
-                const userId = input.data.userId;
-                const authCode = await auth(User, userId, input.data.authToken);
+                const { header, body, userId, authToken } = input.data;
+                const authCode = await auth(User, userId, authToken);
+
+                // Fehlerantworten tragen den regulären Antwort-Header der Aktion
+                const errorPayload = (statusCode) => ({
+                    header: ResponseHeaders[header] ?? "error_response",
+                    statusCode,
+                    // Originalanfrage ohne Credentials, damit der Client sie nach dem Refresh erneut senden kann
+                    action: { header, body },
+                });
 
                 switch (authCode) {
-                    case 1:
-                        return {
-                            needsResponse: true,
-                            payload: {
-                                header: "auth_response",
-                                authStatusCode: StatusCodes.AUTH_INVALID_TOKEN_FOR_USERID
-                            }
-                        };
-                    
-                    case 2:
-                        return {
-                            needsResponse: true,
-                            payload: {
-                                header: "auth_response",
-                                authStatusCode: StatusCodes.AUTH_USER_NOT_FOUND
-                            }
-                        };
-                    
-                    case 3:
-                        return {
-                            needsResponse: true,
-                            payload: {
-                                header: "auth_response",
-                                authStatusCode: StatusCodes.AUTH_TOKEN_EXPIRED,
-                                action: input.data
-                            }
-                        };
-                    
-                    case 4:
-                        throw new Error("Authentication error");
-                    
-                    case 0:
-                        return {
-                            needsResponse: false,
-                            message: input.data
-                        };
-                    
+                    case StatusCodes.SUCCESS:
+                        return { needsResponse: false, message: input.data };
+
+                    case StatusCodes.AUTH_TOKEN_EXPIRED:
+                    case StatusCodes.AUTH_TOKEN_INVALID:
+                    case StatusCodes.AUTH_USER_NOT_FOUND:
+                        return { needsResponse: true, returnToAuth: true, payload: errorPayload(authCode) };
+
+                    case StatusCodes.UNKNOWN_ERROR:
+                        return { needsResponse: true, payload: errorPayload(authCode) };
+
                     default:
                         throw new Error(`Unexpected authCode: ${authCode}`);
                 }
@@ -454,7 +449,7 @@ const appMachine = createMachine(
                 
                     return {
                         header: "chat_creation_response",
-                        statusCode: StatusCodes.CHAT_CREATION_SUCCESSFUL,
+                        statusCode: StatusCodes.SUCCESS,
                         body: {
                             chatId:           createdChat.chatId,
                             chatName:         createdChat.chatName,
@@ -523,7 +518,7 @@ const appMachine = createMachine(
 
                     return {
                         header: "join_response",
-                        statusCode: StatusCodes.CHAT_JOIN_SUCCESSFUL,
+                        statusCode: StatusCodes.SUCCESS,
                         body: {
                             chatId:           chat.chatId,
                             chatName:         chat.chatName,
@@ -629,7 +624,7 @@ const appMachine = createMachine(
                 
                 if (messageId == input.data.body.messageId) return {
                     header: "message_response",
-                    statusCode: StatusCodes.MESSAGE_SENT_SUCCESSFULLY,
+                    statusCode: StatusCodes.SUCCESS,
                     body: {
                         messageId:     createdMessage.messageId,
                         chatId:        createdMessage.chatId,
@@ -690,7 +685,7 @@ const appMachine = createMachine(
 
                 return {
                     header: "sync_messages_response",
-                    statusCode: StatusCodes.SYNC_MESSAGES_SUCCESS,
+                    statusCode: StatusCodes.SUCCESS,
                     body: { messages: missed }
                 }
             })
