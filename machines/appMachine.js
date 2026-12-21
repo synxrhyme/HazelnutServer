@@ -564,10 +564,26 @@ const appMachine = createMachine(
                         });
                     }
 
+                    // Bisheriger Verlauf für den Neuen (gleiche Felder wie sync_messages).
+                    // shortcut: kompletter Verlauf ohne Paging, bei großen Chats auf Seiten umstellen.
+                    const history = await input.messageModel
+                        .find({ chatId: chat.chatId })
+                        .sort({ messageId: 1 })
+                        .lean();
+                    const messages = history.map(m => ({
+                        messageId:     m.messageId,
+                        chatId:        m.chatId,
+                        senderId:      m.senderId,
+                        senderName:    m.senderName,
+                        text:          m.text,
+                        sentTimestamp: m.sentTimestamp,
+                    }));
+
                     return {
                         header: "join_response",
                         statusCode: StatusCodes.SUCCESS,
                         body: {
+                            messages,
                             chatId:           chat.chatId,
                             chatName:         chat.chatName,
                             chatAuth:         chat.chatAuth,

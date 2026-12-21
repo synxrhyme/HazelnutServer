@@ -115,6 +115,22 @@ describe("appMachine — join_chat", () => {
         assert.equal(s.Chat.rows[0].users.length, 3);
     });
 
+    it("Beitretender bekommt den bisherigen Verlauf des Chats", async () => {
+        const s = await setup();
+        s.send("new_message", msgBody({ messageId: "0190a000-0000-7000-8000-000000000002", text: "zwei" }));
+        await s.reply(1);
+        s.send("new_message", msgBody());
+        await s.reply(2);
+        await s.Message.create({ ...msgBody({ messageId: "0190a000-0000-7000-8000-000000000009", chatId: 5, text: "anderer Chat" }), receivers: [] });
+
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
+        await s.reply(4); // 3. Frame ist chat_member_joined an alice
+        const res = (await Promise.all([2, 3].map((i) => s.client.decrypted(i)))).find((m) => m.header === "join_response");
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.deepEqual(res.body.messages.map((m) => m.text), ["Hallo", "zwei"], "nur dieser Chat, nach messageId sortiert");
+        assert.deepEqual(Object.keys(res.body.messages[0]).sort(), ["chatId", "messageId", "senderId", "senderName", "sentTimestamp", "text"]);
+    });
+
     it("schon Mitglied → 202, keine doppelte Mitgliedschaft", async () => {
         const s = await setup();
         s.send("join_chat", { chatName: "team", chatAuth: "pw" });
