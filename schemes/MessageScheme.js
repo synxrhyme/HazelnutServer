@@ -18,4 +18,7 @@ const MessageScheme = new mongoose.Schema({
     ],
 });
 
+// Verlauf je Chat, neueste zuerst (join_response, fetch_history)
+MessageScheme.index({ chatId: 1, messageId: -1 });
+
 module.exports = { MessageScheme };

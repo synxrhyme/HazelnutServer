@@ -8,6 +8,31 @@ const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
 // Obergrenze für gepufferte Nachrichten pro Verbindung; darüber wird verworfen.
 const MAX_QUEUED_MESSAGES = 200;
 
+const HISTORY_PAGE_SIZE = 50;
+const HISTORY_MAX_LIMIT = 100;
+
+// Felder wie broadcast_message (ohne _id/receivers), damit der Client sie direkt speichern kann.
+const cleanMessage = (m) => ({
+    messageId:     m.messageId,
+    chatId:        m.chatId,
+    senderId:      m.senderId,
+    senderName:    m.senderName,
+    text:          m.text,
+    sentTimestamp: m.sentTimestamp,
+});
+
+// Eine Seite Verlauf: die neuesten `limit` Nachrichten vor beforeMessageId (UUIDv7 = zeitlich
+// sortierbar), aufsteigend sortiert. Eine Nachricht mehr holen, um hasMore zu erkennen.
+async function historyPage(Message, chatId, beforeMessageId, limit) {
+    const filter = { chatId };
+    if (beforeMessageId) filter.messageId = { $lt: beforeMessageId };
+    const rows = await Message.find(filter).sort({ messageId: -1 }).limit(limit + 1).lean();
+    return {
+        messages: rows.slice(0, limit).reverse().map(cleanMessage),
+        hasMore:  rows.length > limit,
+    };
+}
+
 const appMachine = createMachine(
     {
         id: 'app',
@@ -122,6 +147,10 @@ const appMachine = createMachine(
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "sync_messages",
                                 target: "#app.syncingMessages"
+                            },
+                            {
+                                guard: ({ context }) => context.currentMessage?.header === "fetch_history",
+                                target: "#app.fetchingHistory"
                             },
                             { target: "#app.error.unknownRequest" }
                         ]
@@ -310,6 +339,40 @@ const appMachine = createMachine(
                     ]
                 }
             },
+            fetchingHistory: {
+                invoke: {
+                    id: "fetchingHistory",
+                    src: "fetchHistory",
+                    input: ({ context }) => ({
+                        client:       context.client,
+                        signupData:   context.signupData,
+                        identifier:   context.identifier,
+                        jwtSecretKey: context.jwtSecretKey,
+
+                        data:         context.currentMessage,
+
+                        userModel:    context.userModel,
+                        messageModel: context.messageModel,
+                        chatModel:    context.chatModel,
+                    }),
+                    onDone: {
+                        target: "sendingResponse",
+                        actions: assign({
+                            pendingPayload: ({ event }) => event.output
+                        })
+                    },
+                    onError: [
+                        {
+                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
+                            target: "sendingTokenExpired",
+                            actions: assign({
+                                pendingPayload: ({ event }) => event.error.payload
+                            })
+                        },
+                        { target: "error.fetchingHistory" }
+                    ]
+                }
+            },
 
             sendingTokenExpired: {
                 invoke: {
@@ -381,6 +444,7 @@ const appMachine = createMachine(
                     handlingNewMessage:      {},
                     handlingReceivedMessage: {},
                     syncingMessages:         {},
+                    fetchingHistory:         {},
                     sendingResponseError:    {},
                 },
                 entry: ({ context, self }) => {
@@ -564,26 +628,15 @@ const appMachine = createMachine(
                         });
                     }
 
-                    // Bisheriger Verlauf für den Neuen (gleiche Felder wie sync_messages).
-                    // shortcut: kompletter Verlauf ohne Paging, bei großen Chats auf Seiten umstellen.
-                    const history = await input.messageModel
-                        .find({ chatId: chat.chatId })
-                        .sort({ messageId: 1 })
-                        .lean();
-                    const messages = history.map(m => ({
-                        messageId:     m.messageId,
-                        chatId:        m.chatId,
-                        senderId:      m.senderId,
-                        senderName:    m.senderName,
-                        text:          m.text,
-                        sentTimestamp: m.sentTimestamp,
-                    }));
+                    // Neueste Seite des Verlaufs für den Neuen; ältere per fetch_history.
+                    const { messages, hasMore } = await historyPage(input.messageModel, chat.chatId, null, HISTORY_PAGE_SIZE);
 
                     return {
                         header: "join_response",
                         statusCode: StatusCodes.SUCCESS,
                         body: {
                             messages,
+                            hasMore,
                             chatId:           chat.chatId,
                             chatName:         chat.chatName,
                             chatAuth:         chat.chatAuth,
@@ -759,16 +812,7 @@ const appMachine = createMachine(
                 .sort({ messageId: 1 })
                 .lean();
 
-                // Gleiche Felder wie broadcast_message (ohne _id/receivers), damit der Client
-                // sie direkt als MessageModel speichern kann.
-                const messages = missed.map(m => ({
-                    messageId:     m.messageId,
-                    chatId:        m.chatId,
-                    senderId:      m.senderId,
-                    senderName:    m.senderName,
-                    text:          m.text,
-                    sentTimestamp: m.sentTimestamp,
-                }));
+                const messages = missed.map(cleanMessage);
 
                 // Aktuelle Mitglieder aller Chats des Users, damit Clients, die offline waren,
                 // verpasste chat_member_joined nachholen können (Client ergänzt nur, idempotent).
@@ -793,6 +837,36 @@ const appMachine = createMachine(
                     statusCode: StatusCodes.SUCCESS,
                     body: { messages, chats }
                 }
+            }),
+
+            fetchHistory: fromPromise(async ({ input }) => {
+                const User = input.userModel;
+                const Chat = input.chatModel;
+                const Message = input.messageModel;
+
+                const userId = input.data.userId;
+                const authCode = await auth(User, userId, input.data.authToken);
+
+                const body = input.data.body ?? {};
+                const chatId = body.chatId;
+                // Nur Strings, sonst ließe sich ein Mongo-Operator einschleusen
+                const beforeMessageId = typeof body.beforeMessageId === "string" ? body.beforeMessageId : null;
+                const limit = Math.min(Math.max(parseInt(body.limit, 10) || HISTORY_PAGE_SIZE, 1), HISTORY_MAX_LIMIT);
+
+                const reply = (statusCode, extra = {}) => ({
+                    header: "fetch_history_response",
+                    statusCode,
+                    body: { chatId, ...extra }
+                });
+
+                if (!Number.isInteger(chatId)) return reply(StatusCodes.CHAT_NOT_FOUND);
+
+                const chat = await Chat.findOne({ chatId: chatId }).populate("users", "userId");
+                if (chat == null) return reply(StatusCodes.CHAT_NOT_FOUND);
+                if (!chat.users.some(u => u.userId === userId)) return reply(StatusCodes.NOT_CHAT_MEMBER);
+
+                const page = await historyPage(Message, chatId, beforeMessageId, limit);
+                return reply(StatusCodes.SUCCESS, page);
             })
         }
     }

@@ -30,6 +30,7 @@ describe("StatusCodes (Wire-Vertrag mit status_codes.dart)", () => {
             CHAT_WRONG_PASSWORD: 201,
             CHAT_ALREADY_JOINED: 202,
             MESSAGE_ID_TAKEN: 301,
+            NOT_CHAT_MEMBER: 400,
         });
     });
 
@@ -50,6 +51,7 @@ describe("StatusCodes (Wire-Vertrag mit status_codes.dart)", () => {
             new_message: "message_response",
             received_message: "received_message_response",
             sync_messages: "sync_messages_response",
+            fetch_history: "fetch_history_response",
         });
     });
 });

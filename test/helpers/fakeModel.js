@@ -14,6 +14,9 @@ const newId = () => `oid_${++idCounter}`;
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 
 function fieldMatches(value, cond) {
+    if (cond && typeof cond === "object" && !Array.isArray(cond) && "$lt" in cond) {
+        return value !== undefined && value < cond.$lt;
+    }
     if (cond && typeof cond === "object" && !Array.isArray(cond) && "$elemMatch" in cond) {
         return Array.isArray(value) && value.some((e) => matches(e, cond.$elemMatch));
     }
@@ -50,6 +53,7 @@ class Query {
         return this;
     }
     lean() { this._lean = true; return this; }
+    limit(n) { this._limit = n; return this; }
 
     async exec() {
         let rows = this.model.rows.filter((r) => matches(r, this.filter));
@@ -57,6 +61,7 @@ class Query {
             const [key, dir] = Object.entries(this._sort)[0];
             rows = [...rows].sort((a, b) => (a[key] > b[key] ? 1 : a[key] < b[key] ? -1 : 0) * (dir < 0 ? -1 : 1));
         }
+        if (this._limit) rows = rows.slice(0, this._limit);
         let docs = rows.map((r) => (this._lean ? clone(r) : this.model._hydrate(r)));
         for (const p of this._populate) {
             for (const d of docs) this.model._populateInto(d, p);

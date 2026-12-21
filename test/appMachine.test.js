@@ -128,6 +128,7 @@ describe("appMachine — join_chat", () => {
         const res = (await Promise.all([2, 3].map((i) => s.client.decrypted(i)))).find((m) => m.header === "join_response");
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.deepEqual(res.body.messages.map((m) => m.text), ["Hallo", "zwei"], "nur dieser Chat, nach messageId sortiert");
+        assert.equal(res.body.hasMore, false);
         assert.deepEqual(Object.keys(res.body.messages[0]).sort(), ["chatId", "messageId", "senderId", "senderName", "sentTimestamp", "text"]);
     });
 
@@ -314,6 +315,98 @@ describe("appMachine — received_message / sync_messages", () => {
         const s = await withMessage();
         s.send("sync_messages", {});
         assert.deepEqual((await s.reply(2)).body.messages, []);
+    });
+});
+
+describe("appMachine — Verlauf (join_chat / fetch_history)", () => {
+    const mid = (i) => "0190a000-0000-7000-8000-" + String(i).padStart(12, "0");
+    async function withHistory(n) {
+        const s = await setup();
+        for (let i = 1; i <= n; i++) {
+            await s.Message.create({ ...msgBody({ messageId: mid(i), text: "m" + i }), receivers: [] });
+        }
+        return s;
+    }
+    const joinAsCarol = async (s) => {
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
+        await s.reply(2); // ein Frame ist chat_member_joined an alice
+        const frames = await Promise.all([0, 1].map((i) => s.client.decrypted(i)));
+        return frames.find((m) => m.header === "join_response");
+    };
+
+    it("join_response liefert nur die neuesten 50, aufsteigend, mit hasMore", async () => {
+        const s = await withHistory(120);
+        const res = await joinAsCarol(s);
+        assert.equal(res.body.messages.length, 50);
+        assert.equal(res.body.messages[0].text, "m71");
+        assert.equal(res.body.messages[49].text, "m120");
+        assert.equal(res.body.hasMore, true);
+    });
+
+    it("fetch_history blättert lückenlos bis zum Anfang", async () => {
+        const s = await withHistory(120);
+        await joinAsCarol(s);
+        let before = mid(71);
+        const seen = [];
+        for (let page = 0; page < 5; page++) {
+            s.send("fetch_history", { chatId: 0, beforeMessageId: before }, { userId: "u-c" });
+            const res = await s.reply(3 + page);
+            assert.equal(res.header, "fetch_history_response");
+            assert.equal(res.statusCode, StatusCodes.SUCCESS);
+            assert.equal(res.body.chatId, 0);
+            seen.unshift(...res.body.messages.map((m) => m.text));
+            if (!res.body.hasMore) break;
+            before = res.body.messages[0].messageId;
+        }
+        assert.deepEqual(seen, Array.from({ length: 70 }, (_, i) => "m" + (i + 1)));
+    });
+
+    it("limit: Standard 50, höchstens 100, mindestens 1", async () => {
+        const s = await withHistory(120);
+        const cases = [[undefined, 50, 1], [500, 100, 2], [0, 50, 3], [3, 3, 4]];
+        for (const [limit, expected, n] of cases) {
+            s.send("fetch_history", { chatId: 0, beforeMessageId: mid(121), limit });
+            const res = await s.reply(n);
+            assert.equal(res.body.messages.length, expected, "limit " + limit);
+            assert.equal(res.body.messages.at(-1).text, "m120");
+        }
+    });
+
+    it("ohne beforeMessageId → neueste Seite; nichts älteres → leer, hasMore false", async () => {
+        const s = await withHistory(3);
+        s.send("fetch_history", { chatId: 0 });
+        const res = await s.reply(1);
+        assert.deepEqual(res.body.messages.map((m) => m.text), ["m1", "m2", "m3"]);
+        assert.equal(res.body.hasMore, false);
+        s.send("fetch_history", { chatId: 0, beforeMessageId: mid(1) });
+        const empty = await s.reply(2);
+        assert.deepEqual(empty.body.messages, []);
+        assert.equal(empty.body.hasMore, false);
+    });
+
+    it("Nicht-Mitglied → NOT_CHAT_MEMBER ohne Nachrichten, Verbindung bleibt offen", async () => {
+        const s = await withHistory(3);
+        s.send("fetch_history", { chatId: 0 }, { userId: "u-c" });
+        const res = await s.reply(1);
+        assert.equal(res.statusCode, StatusCodes.NOT_CHAT_MEMBER);
+        assert.equal(res.body.messages, undefined);
+        assert.equal(s.client.closed, false);
+    });
+
+    it("unbekannter Chat / ungültige chatId → CHAT_NOT_FOUND", async () => {
+        const s = await withHistory(1);
+        s.send("fetch_history", { chatId: 99 });
+        assert.equal((await s.reply(1)).statusCode, StatusCodes.CHAT_NOT_FOUND);
+        s.send("fetch_history", { chatId: "0" });
+        assert.equal((await s.reply(2)).statusCode, StatusCodes.CHAT_NOT_FOUND);
+    });
+
+    it("beforeMessageId als Objekt wird ignoriert (kein Operator-Einschleusen)", async () => {
+        const s = await withHistory(3);
+        s.send("fetch_history", { chatId: 0, beforeMessageId: { "$gt": "" } });
+        const res = await s.reply(1);
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.equal(res.body.messages.length, 3);
     });
 });
 

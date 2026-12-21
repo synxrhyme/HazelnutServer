@@ -26,6 +26,9 @@ const StatusCodes = Object.freeze({
 
     // new_message
     MESSAGE_ID_TAKEN: 301,
+
+    // fetch_history (CHAT_NOT_FOUND = 200 wird mitbenutzt)
+    NOT_CHAT_MEMBER: 400,
 });
 
 // Antwort-Header je Anfrage-Header (für Auth-/Fehlerantworten im App-State)
@@ -35,6 +38,7 @@ const ResponseHeaders = Object.freeze({
     new_message:      "message_response",
     received_message: "received_message_response",
     sync_messages:    "sync_messages_response",
+    fetch_history:    "fetch_history_response",
 });
 
 module.exports = { StatusCodes, ResponseHeaders };
