@@ -548,7 +548,7 @@ const appMachine = createMachine(
 
                     // Bestehende Mitglieder (ohne den Beitretenden) über den neuen User informieren.
                     // Nur verbundene Clients bekommen das (wie broadcast_message); Offline-Mitglieder
-                    // sehen den neuen User erst beim nächsten eigenen join_chat.
+                    // holen es über body.chats in der sync_messages_response nach.
                     const newMember = userList.find(u => u.userId === user.userId);
                     const otherMembers = userList.filter(u => u.userId !== user.userId);
 
@@ -754,10 +754,28 @@ const appMachine = createMachine(
                     sentTimestamp: m.sentTimestamp,
                 }));
 
+                // Aktuelle Mitglieder aller Chats des Users, damit Clients, die offline waren,
+                // verpasste chat_member_joined nachholen können (Client ergänzt nur, idempotent).
+                const user = await User.findOne({ userId: userId });
+                const chatDocs = user == null ? [] : await input.chatModel
+                    .find({ users: user._id })
+                    .populate("users", "userId username createdTimestamp lastSeen")
+                    .lean();
+
+                const chats = chatDocs.map(c => ({
+                    chatId: c.chatId,
+                    users:  c.users.map(u => ({
+                        userId:          u.userId,
+                        username:        u.username,
+                        joinedTimestamp: u.createdTimestamp,
+                        lastSeen:        u.lastSeen
+                    }))
+                }));
+
                 return {
                     header: "sync_messages_response",
                     statusCode: StatusCodes.SUCCESS,
-                    body: { messages }
+                    body: { messages, chats }
                 }
             })
         }

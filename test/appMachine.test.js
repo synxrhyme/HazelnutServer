@@ -275,6 +275,25 @@ describe("appMachine — received_message / sync_messages", () => {
         assert.equal(s.Message.rows[0].receivers[0].received, false);
     });
 
+    it("sync_messages liefert die Mitglieder aller eigenen Chats (für verpasste Beitritte)", async () => {
+        const s = await setup();
+        await s.Chat.create({ chatId: 1, chatName: "andere", chatAuth: "pw", users: [s.alice._id], createdById: "u-a", createdByName: "alice", createdTimestamp: "t1" });
+        // carol ist beigetreten, während bob offline war
+        const carol = s.User.rows.find((u) => u.userId === "u-c");
+        s.Chat.rows[0].users.push(carol._id);
+
+        s.send("sync_messages", {}, { userId: "u-b" });
+        const res = await s.reply(1);
+        assert.deepEqual(res.body.messages, []);
+        assert.deepEqual(res.body.chats.map((c) => c.chatId), [0], "nur Chat 0 (bob ist nicht in Chat 1)");
+        assert.deepEqual(res.body.chats[0].users.map(({ userId, username, joinedTimestamp }) => ({ userId, username, joinedTimestamp })), [
+            { userId: "u-a", username: "alice", joinedTimestamp: "t-a" },
+            { userId: "u-b", username: "bob",   joinedTimestamp: "t-b" },
+            { userId: "u-c", username: "carol", joinedTimestamp: "t-c" },
+        ], "inkl. neuem Mitglied carol, Felder wie join_response");
+        assert.ok("lastSeen" in res.body.chats[0].users[0]);
+    });
+
     it("sync_messages für den Sender liefert nichts", async () => {
         const s = await withMessage();
         s.send("sync_messages", {});
