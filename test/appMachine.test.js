@@ -226,7 +226,7 @@ describe("appMachine — received_message / sync_messages", () => {
         assert.ok(!Number.isNaN(Date.parse(r.receivedTimestamp)));
     });
 
-    it("received_message im Client-Format (messageId top-level) funktioniert", { todo: "Abweichung 4: body ist undefined → TypeError, Verbindung wird geschlossen" }, async () => {
+    it("received_message im Client-Format (messageId top-level) funktioniert", async () => {
         const s = await withMessage();
         s.actor.send({ type: "WS_MESSAGE_ENCRYPTED", parsed: { header: "received_message", messageId: msgBody().messageId, userId: "u-b", authToken: s.tokens["u-b"] } });
         await settle(50);
@@ -254,7 +254,25 @@ describe("appMachine — received_message / sync_messages", () => {
         assert.equal(res.header, "sync_messages_response");
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.deepEqual(res.body.messages.map((m) => m.text), ["zwei"]);
-        assert.ok("_id" in res.body.messages[0] && "receivers" in res.body.messages[0], "rohe DB-Dokumente");
+        assert.deepEqual(Object.keys(res.body.messages[0]).sort(), ["chatId", "messageId", "senderId", "senderName", "sentTimestamp", "text"], "Felder wie broadcast_message, ohne _id/receivers");
+    });
+
+    it("received_message mit messageIds-Liste markiert alle als empfangen", async () => {
+        const s = await withMessage();
+        s.send("new_message", msgBody({ messageId: "0190a000-0000-7000-8000-000000000002", text: "zwei" }));
+        await s.reply(2);
+        s.send("received_message", { messageIds: [msgBody().messageId, "0190a000-0000-7000-8000-000000000002"] }, { userId: "u-b" });
+        await until(() => s.Message.rows.every((m) => m.receivers[0].received) && stateOf(s.actor) === '"idle"', { label: "alle markiert" });
+        s.send("sync_messages", {}, { userId: "u-b" });
+        assert.deepEqual((await s.reply(3)).body.messages, []);
+    });
+
+    it("received_message kann nicht für fremde Empfänger quittieren", async () => {
+        const s = await withMessage();
+        s.send("received_message", { messageId: msgBody().messageId, receiverId: "u-b" }, { userId: "u-c" });
+        await until(() => stateOf(s.actor) === '"idle"', { label: "idle" });
+        await settle(20);
+        assert.equal(s.Message.rows[0].receivers[0].received, false);
     });
 
     it("sync_messages für den Sender liefert nichts", async () => {
@@ -330,7 +348,7 @@ describe("appMachine — Routing & Ablauf", () => {
         assert.equal((await s.reply(3)).statusCode, StatusCodes.SUCCESS);
     });
 
-    it("schnell hintereinander gesendete Befehle gehen nicht verloren", { todo: "Events außerhalb von idle werden verworfen (keine Queue) — z. B. mehrere received_message nach einem Sync" }, async () => {
+    it("schnell hintereinander gesendete Befehle gehen nicht verloren", async () => {
         const s = await setup({ chat: false });
         s.send("create_chat", { chatName: "a", chatAuth: "x" });
         s.send("create_chat", { chatName: "b", chatAuth: "x" });

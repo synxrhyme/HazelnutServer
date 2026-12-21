@@ -5,6 +5,9 @@ const { aesGcmEncrypt } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
 const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
 
+// Obergrenze für gepufferte Nachrichten pro Verbindung; darüber wird verworfen.
+const MAX_QUEUED_MESSAGES = 200;
+
 const appMachine = createMachine(
     {
         id: 'app',
@@ -19,19 +22,43 @@ const appMachine = createMachine(
             currentMessage: null,
             pendingPayload: null,
 
+            // Nachrichten, die während einer laufenden Verarbeitung ankommen, werden hier
+            // gepuffert und danach der Reihe nach abgearbeitet (vorher: verworfen).
+            incoming:       null,
+            queue:          [],
+
             userModel:    input.userModel    ?? undefined,
             messageModel: input.messageModel ?? undefined,
             chatModel:    input.chatModel    ?? undefined,
         }),
 
+        // Greift in allen Zuständen außer idle (idle behandelt das Event selbst).
+        on: {
+            WS_MESSAGE_ENCRYPTED: {
+                guard: ({ context }) => context.queue.length < MAX_QUEUED_MESSAGES,
+                actions: assign({ queue: ({ context, event }) => [...context.queue, event.parsed] })
+            }
+        },
+
         states: {
             idle: {
                 entry: [
                     () => safeLog("Waiting for app request..."),
-                    assign({ currentMessage: null, pendingPayload: null })
+                    assign({ currentMessage: null, pendingPayload: null, incoming: null })
                 ],
+                always: {
+                    guard: ({ context }) => context.queue.length > 0,
+                    target: "processingMessage",
+                    actions: assign({
+                        incoming: ({ context }) => context.queue[0],
+                        queue:    ({ context }) => context.queue.slice(1),
+                    })
+                },
                 on: {
-                    WS_MESSAGE_ENCRYPTED: "processingMessage"
+                    WS_MESSAGE_ENCRYPTED: {
+                        target: "processingMessage",
+                        actions: assign({ incoming: ({ event }) => event.parsed })
+                    }
                 }
             },
 
@@ -41,10 +68,10 @@ const appMachine = createMachine(
                     authenticating: {
                         invoke: {
                             src: "authenticatingMessage",
-                            input: ({ context, event }) => ({
+                            input: ({ context }) => ({
                                 userModel: context.userModel,
                                 chatModel: context.chatModel,
-                                data: event.parsed
+                                data: context.incoming
                             }),
                             onDone: [
                                 {
@@ -678,17 +705,29 @@ const appMachine = createMachine(
                 const userId = input.data.userId;
                 const authCode = await auth(User, userId, input.data.authToken);
                 
-                const messageId = input.data.body.messageId;
+                // Akzeptiert body.messageIds (Liste, z. B. nach sync_messages), body.messageId und
+                // messageId top-level (älteres Client-Format). Empfänger ist immer der
+                // authentifizierte User, body.receiverId wird nicht mehr gebraucht.
+                const body = input.data.body ?? {};
+                let messageIds = [];
+                if (Array.isArray(body.messageIds)) messageIds = body.messageIds;
+                else if (body.messageId != null)    messageIds = [body.messageId];
+                else if (input.data.messageId != null) messageIds = [input.data.messageId];
 
-                await Message.updateOne(
-                    { messageId, "receivers.userId": input.data.body.receiverId },
-                    {
-                        $set: {
-                            "receivers.$.received": true,
-                            "receivers.$.receivedTimestamp": new Date().toISOString(),
-                        },
-                    }
-                );
+                messageIds = messageIds.filter(id => typeof id === "string");
+                const now = new Date().toISOString();
+
+                for (const messageId of messageIds) {
+                    await Message.updateOne(
+                        { messageId, "receivers.userId": userId },
+                        {
+                            $set: {
+                                "receivers.$.received": true,
+                                "receivers.$.receivedTimestamp": now,
+                            },
+                        }
+                    );
+                }
             }),
 
             syncMessages: fromPromise(async ({ input }) => {
@@ -704,10 +743,21 @@ const appMachine = createMachine(
                 .sort({ messageId: 1 })
                 .lean();
 
+                // Gleiche Felder wie broadcast_message (ohne _id/receivers), damit der Client
+                // sie direkt als MessageModel speichern kann.
+                const messages = missed.map(m => ({
+                    messageId:     m.messageId,
+                    chatId:        m.chatId,
+                    senderId:      m.senderId,
+                    senderName:    m.senderName,
+                    text:          m.text,
+                    sentTimestamp: m.sentTimestamp,
+                }));
+
                 return {
                     header: "sync_messages_response",
                     statusCode: StatusCodes.SUCCESS,
-                    body: { messages: missed }
+                    body: { messages }
                 }
             })
         }
