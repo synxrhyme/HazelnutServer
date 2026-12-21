@@ -470,8 +470,8 @@ describe("appMachine — Routing & Ablauf", () => {
         const s = await setup({ chat: false });
         s.send("create_chat", { chatName: "a", chatAuth: "x" });
         await s.reply(1);
-        s.send("join_chat", { chatName: "a", chatAuth: "x" });
-        assert.equal((await s.reply(2)).statusCode, StatusCodes.SUCCESS);
+        s.send("join_chat", { chatName: "a", chatAuth: "x" }); // Ersteller ist schon Mitglied
+        assert.equal((await s.reply(2)).statusCode, StatusCodes.CHAT_ALREADY_JOINED);
         s.send("new_message", msgBody());
         assert.equal((await s.reply(3)).statusCode, StatusCodes.SUCCESS);
     });

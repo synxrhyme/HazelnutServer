@@ -531,7 +531,7 @@ const appMachine = createMachine(
                         chatId:           chatId,
                         chatName:         input.data.body.chatName,
                         chatAuth:         input.data.body.chatAuth,
-                        users:            [],
+                        users:            [user._id], // Ersteller ist Mitglied
                         createdById:      user.userId,
                         createdByName:    user.username,
                         createdTimestamp: now,
@@ -666,7 +666,24 @@ const appMachine = createMachine(
                 if (chat != null) receiverIds = chat.users.map(u => u.userId).filter(id => id !== input.data.body.senderId);
                 else throw new Error("Chat not found!");
 
-                messageId = input.data.body.messageId;
+                let messageId = input.data.body.messageId;
+
+                // Erneut gesendete Nachricht (Client-Reconnect, pending): nur bestätigen, nicht nochmal speichern/broadcasten
+                const existing = await Message.findOne({ messageId }).lean();
+                if (existing != null && existing.senderId === input.data.body.senderId && existing.chatId === chatId && existing.text === input.data.body.text) {
+                    return {
+                        header: "message_response",
+                        statusCode: StatusCodes.SUCCESS,
+                        body: {
+                            messageId:     existing.messageId,
+                            chatId:        existing.chatId,
+                            senderId:      existing.senderId,
+                            senderName:    existing.senderName,
+                            text:          existing.text,
+                            sentTimestamp: existing.sentTimestamp,
+                        }
+                    }
+                }
 
                 try {
                     await Message.create({
@@ -823,7 +840,12 @@ const appMachine = createMachine(
                     .lean();
 
                 const chats = chatDocs.map(c => ({
-                    chatId: c.chatId,
+                    chatId:           c.chatId,
+                    chatName:         c.chatName,
+                    chatAuth:         c.chatAuth,
+                    createdById:      c.createdById,
+                    createdByName:    c.createdByName,
+                    createdTimestamp: c.createdTimestamp,
                     users:  c.users.map(u => ({
                         userId:          u.userId,
                         username:        u.username,
