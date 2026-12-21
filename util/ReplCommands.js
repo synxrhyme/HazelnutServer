@@ -1,4 +1,5 @@
 const { safeLog } = require("./ServerControl");
+const { deleteUserData } = require("./OtherUtil");
 
 // REPL-Befehle der Server-Konsole. Aus main.js extrahiert (Verhalten unverändert),
 // damit sie mit Fake-Models testbar sind.
@@ -22,14 +23,7 @@ function createReplHandler({ wss, User, Chat, Message, log = safeLog }) {
                 }
 
                 try {
-                    await Promise.all([
-                        User.deleteOne({ _id: user._id }),
-                        Chat.updateMany(
-                            { users: user._id },
-                            { $pull: { users: user._id } }
-                        ),
-                        Message.deleteMany({ senderId: user.userId }), // oder user._id, je nach Schema
-                    ]);
+                    await deleteUserData(User, Chat, Message, user);
                     log(`[cmd] User ${username} vollständig gelöscht`);
                 } catch (err) {
                     log(`[cmd] Fehler beim Löschen von User ${username}:`, err);

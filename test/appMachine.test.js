@@ -485,3 +485,25 @@ describe("appMachine — Routing & Ablauf", () => {
         assert.equal(s.Chat.rows.length, 2);
     });
 });
+
+describe("appMachine — delete_account", () => {
+    it("löscht User, Mitgliedschaften und eigene Nachrichten; andere bleiben", async () => {
+        const s = await setup();
+        await s.Message.create({ ...msgBody(), receivers: [] });
+        await s.Message.create({ ...msgBody({ messageId: "0190a000-0000-7000-8000-000000000002", senderId: "u-b", senderName: "bob" }), receivers: [] });
+        s.send("delete_account", {});
+        assert.deepEqual(await s.reply(), { header: "delete_account_response", statusCode: StatusCodes.SUCCESS });
+        assert.equal(await s.User.findOne({ userId: "u-a" }), null);
+        assert.ok(await s.User.findOne({ userId: "u-b" }));
+        assert.deepEqual(s.Chat.rows[0].users, [s.bob._id]);
+        assert.deepEqual(s.Message.rows.map((m) => m.senderId), ["u-b"]);
+    });
+
+    it("ohne gültigen Token wird nichts gelöscht", async () => {
+        const s = await setup();
+        s.send("delete_account", {}, { authToken: "kaputt" });
+        const res = await s.reply();
+        assert.equal(res.statusCode, StatusCodes.AUTH_TOKEN_INVALID);
+        assert.ok(await s.User.findOne({ userId: "u-a" }));
+    });
+});

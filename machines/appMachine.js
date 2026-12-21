@@ -1,6 +1,6 @@
 const { uuidv7 } = require("uuidv7");
 const { createMachine, fromPromise, assign } = require("xstate");
-const { sendPushNotification, auth, broadcast } = require("../util/OtherUtil");
+const { sendPushNotification, auth, broadcast, deleteUserData } = require("../util/OtherUtil");
 const { aesGcmEncrypt } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
 const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
@@ -151,6 +151,10 @@ const appMachine = createMachine(
                             {
                                 guard: ({ context }) => context.currentMessage?.header === "fetch_history",
                                 target: "#app.fetchingHistory"
+                            },
+                            {
+                                guard: ({ context }) => context.currentMessage?.header === "delete_account",
+                                target: "#app.deletingAccount"
                             },
                             { target: "#app.error.unknownRequest" }
                         ]
@@ -374,6 +378,26 @@ const appMachine = createMachine(
                 }
             },
 
+            deletingAccount: {
+                invoke: {
+                    id: "deletingAccount",
+                    src: "deleteAccount",
+                    input: ({ context }) => ({
+                        data:         context.currentMessage,
+                        userModel:    context.userModel,
+                        messageModel: context.messageModel,
+                        chatModel:    context.chatModel,
+                    }),
+                    onDone: {
+                        target: "sendingResponse",
+                        actions: assign({
+                            pendingPayload: ({ event }) => event.output
+                        })
+                    },
+                    onError: { target: "error.deletingAccount" }
+                }
+            },
+
             sendingTokenExpired: {
                 invoke: {
                     src: fromPromise(async ({ input }) => {
@@ -445,6 +469,7 @@ const appMachine = createMachine(
                     handlingReceivedMessage: {},
                     syncingMessages:         {},
                     fetchingHistory:         {},
+                    deletingAccount:         {},
                     sendingResponseError:    {},
                 },
                 entry: ({ context, self }) => {
@@ -859,6 +884,14 @@ const appMachine = createMachine(
                     statusCode: StatusCodes.SUCCESS,
                     body: { messages, chats }
                 }
+            }),
+
+            // Auth ist bereits in authenticatingMessage geprüft; userId ist damit der eigene User.
+            deleteAccount: fromPromise(async ({ input }) => {
+                const user = await input.userModel.findOne({ userId: input.data.userId });
+                if (user == null) return { header: "delete_account_response", statusCode: StatusCodes.AUTH_USER_NOT_FOUND };
+                await deleteUserData(input.userModel, input.chatModel, input.messageModel, user);
+                return { header: "delete_account_response", statusCode: StatusCodes.SUCCESS };
             }),
 
             fetchHistory: fromPromise(async ({ input }) => {

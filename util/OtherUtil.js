@@ -65,6 +65,15 @@ async function sendPushNotification(fcmToken, chat, sentTimestamp) {
     }
 }
 
+// Löscht einen User samt Chat-Mitgliedschaften und eigenen Nachrichten (REPL delete_user + delete_account).
+async function deleteUserData(User, Chat, Message, user) {
+    await Promise.all([
+        User.deleteOne({ _id: user._id }),
+        Chat.updateMany({ users: user._id }, { $pull: { users: user._id } }),
+        Message.deleteMany({ senderId: user.userId }),
+    ]);
+}
+
 async function broadcast(wss, payload) {
     const receiversList = payload.body.receiversList;
 
@@ -82,6 +91,7 @@ async function broadcast(wss, payload) {
 };
 
 module.exports = {
+    deleteUserData,
     auth,
     isEmptyObject,
     sendPushNotification,
