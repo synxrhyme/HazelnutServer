@@ -22,7 +22,7 @@ const JWT_SECRET_KEY = process.env.JWT_SECRET;
 const app = createWebApp();
 app.listen(1001, () => safeLog("HTTPS Server listening on port 1001"));
 
-const dbConnection = mongoose.createConnection("mongodb://server:supersecuremongodbpassword@127.0.0.1:27017/hazelnut_db?authSource=admin");
+const dbConnection = mongoose.createConnection(process.env.MONGO_URI);
 const wss = new WebSocketServer({ port: 1002, maxPayload: 10 * 1024 });
 
 const User    = dbConnection.model("User", UserScheme, "hazelnut_userdb");

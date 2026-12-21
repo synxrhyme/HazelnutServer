@@ -194,6 +194,16 @@ const authMachine = createMachine(
                 try {
                     safeLog("Processing signup...");
                     const User = input.userModel;
+
+                    // userId wird aus dem FCM-Token abgeleitet und ein Token = ein Account: leeres Token würde mit dem ersten tokenlosen User kollidieren
+                    const fcmToken = input.signupData?.fcmToken;
+                    if (typeof fcmToken !== "string" || fcmToken.trim() === "") {
+                        return {
+                            header: "registration_response",
+                            statusCode: StatusCodes.FCM_TOKEN_MISSING,
+                        }
+                    }
+
                     const findUsername = await User.findOne({ username: input.signupData.username });
 
                     if (findUsername !== null) {

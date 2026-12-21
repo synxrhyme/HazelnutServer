@@ -74,6 +74,16 @@ describe("authMachine — Signup (zweistufig)", () => {
         assert.equal(s.User.rows.length, 1);
     });
 
+    for (const fcmToken of ["", "   ", undefined, 123]) {
+        it("leeres/ungültiges FCM-Token (" + JSON.stringify(fcmToken) + ") → FCM_TOKEN_MISSING, kein neuer User", async () => {
+            const s = await setup();
+            signup(s, "neu", fcmToken);
+            assert.deepEqual(await s.reply(), { header: "registration_response", statusCode: StatusCodes.FCM_TOKEN_MISSING });
+            assert.equal(s.User.rows.length, 1);
+            await until(() => stateOf(s.actor) === '"waitingForSignup"', { label: "waitingForSignup" });
+        });
+    }
+
     it("nach fehlgeschlagenem Signup bleibt die Verbindung offen und nimmt einen neuen Namen an", async () => {
         const s = await setup();
         signup(s, "alice", "neu-0123456789");

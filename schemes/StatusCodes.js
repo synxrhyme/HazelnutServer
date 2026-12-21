@@ -15,6 +15,7 @@ const StatusCodes = Object.freeze({
     // Registrierung
     USERNAME_TAKEN: 5,
     APP_ALREADY_REGISTERED: 6,
+    FCM_TOKEN_MISSING: 7,
 
     // create_chat
     CHAT_ALREADY_EXISTS: 100,

@@ -25,6 +25,7 @@ describe("StatusCodes (Wire-Vertrag mit status_codes.dart)", () => {
             UNKNOWN_ERROR: 4,
             USERNAME_TAKEN: 5,
             APP_ALREADY_REGISTERED: 6,
+            FCM_TOKEN_MISSING: 7,
             CHAT_ALREADY_EXISTS: 100,
             CHAT_NOT_FOUND: 200,
             CHAT_WRONG_PASSWORD: 201,
