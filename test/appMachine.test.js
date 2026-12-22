@@ -2,6 +2,7 @@ const { req, JWT_SECRET, ID, pushes, resetCaptures } = require("./helpers/setup"
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
+const bcrypt = require("bcryptjs");
 
 const { appMachine } = req("machines/appMachine.js");
 const { StatusCodes } = req("schemes/StatusCodes.js");
@@ -18,7 +19,7 @@ async function setup({ uniqueMessageId = false, chat = true } = {}) {
     const bob = await User.create({ userId: "u-b", username: "bob", fcmToken: "fcm-b", createdTimestamp: "t-b" });
     await User.create({ userId: "u-c", username: "carol", fcmToken: "fcm-c", createdTimestamp: "t-c" });
     if (chat) {
-        await Chat.create({ chatId: 0, chatName: "team", chatAuth: "pw", users: [alice._id, bob._id], createdById: "u-a", createdByName: "alice", createdTimestamp: "t0" });
+        await Chat.create({ chatId: 0, chatName: "team", chatAuth: bcrypt.hashSync("pw", 4), users: [alice._id, bob._id], createdById: "u-a", createdByName: "alice", createdTimestamp: "t0" });
     }
 
     const client = new FakeClient({ userId: "u-a", ready: true });
@@ -62,6 +63,8 @@ describe("appMachine — create_chat", () => {
             chatId: 0, chatName: "neu", chatAuth: "geheim", createdById: "u-a", createdByName: "alice", createdTimestamp: undefined,
         });
         assert.ok(!Number.isNaN(Date.parse(res.body.createdTimestamp)));
+        assert.notEqual(s.Chat.rows[0].chatAuth, "geheim", "Passwort liegt nur als Hash in der DB");
+        assert.equal(await bcrypt.compare("geheim", s.Chat.rows[0].chatAuth), true);
         assert.equal(stateOf(s.actor), '"idle"');
     });
 
@@ -101,6 +104,16 @@ describe("appMachine — join_chat", () => {
         assert.deepEqual(await s.reply(), { header: "join_response", statusCode: StatusCodes.CHAT_WRONG_PASSWORD });
     });
 
+    it("chatAuth fehlt oder ist kein String → 201, der Hash selbst ist kein gültiges Passwort", async () => {
+        const s = await setup();
+        const attempts = [undefined, { $ne: null }, s.Chat.rows[0].chatAuth];
+        for (const [i, chatAuth] of attempts.entries()) {
+            s.send("join_chat", { chatName: "team", chatAuth }, { userId: "u-c" });
+            assert.equal((await s.reply(i + 1)).statusCode, StatusCodes.CHAT_WRONG_PASSWORD);
+        }
+        assert.equal(s.Chat.rows[0].users.length, 2);
+    });
+
     it("korrekt → 203 mit Mitgliederliste, User wird gespeichert", async () => {
         const s = await setup();
         s.client.userId = "u-c"; // Socket des Beitretenden (sonst käme auch der Join-Broadcast hier an)
@@ -109,6 +122,7 @@ describe("appMachine — join_chat", () => {
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.equal(res.body.chatId, 0);
         assert.equal(res.body.chatName, "team");
+        assert.equal(res.body.chatAuth, "pw", "Beitretender bekommt sein eingegebenes Passwort zurück, nicht den Hash");
         assert.deepEqual(res.body.users.map((u) => u.userId), ["u-a", "u-b", "u-c"]);
         assert.deepEqual(Object.keys(res.body.users[0]).sort(), ["joinedTimestamp", "lastSeen", "userId", "username"]);
         assert.equal(res.body.users[2].joinedTimestamp, "t-c", "joinedTimestamp = createdTimestamp des Users");
@@ -149,6 +163,7 @@ describe("appMachine — join_chat", () => {
         assert.equal(msg.header, "chat_member_joined");
         assert.equal(msg.body.chatId, 0);
         assert.equal(msg.body.chatName, "team");
+        assert.equal("chatAuth" in msg.body, false, "Passwort geht nicht an andere Mitglieder");
         assert.deepEqual(msg.body.user, { userId: "u-c", username: "carol", joinedTimestamp: "t-c", lastSeen: msg.body.user.lastSeen });
         assert.deepEqual(msg.body.receiversList.map((r) => r.userId), ["u-a", "u-b"]);
     });
@@ -192,14 +207,21 @@ describe("appMachine — new_message", () => {
         assert.equal(s.client.sent.length, 1, "Sender bekommt keinen Broadcast");
     });
 
-    it("unbekannter Chat → Verbindung wird geschlossen", async () => {
+    it("unbekannter Chat / ungültige chatId → CHAT_NOT_FOUND, Verbindung bleibt offen", async () => {
         const s = await setup();
-        s.send("new_message", msgBody({ chatId: 99 }));
-        await s.closedWith("handlingNewMessage");
+        for (const [i, chatId] of [99, "0", { $gt: -1 }].entries()) {
+            s.send("new_message", msgBody({ chatId }));
+            const res = await s.reply(i + 1);
+            assert.equal(res.header, "message_response");
+            assert.equal(res.statusCode, StatusCodes.CHAT_NOT_FOUND);
+            assert.equal(res.body.messageId, msgBody().messageId);
+        }
+        assert.equal(s.client.closed, false);
+        assert.equal(s.Message.rows.length, 0);
     });
 
-    it("doppelte messageId (bei unique-Index) → 301 mit alter und neuer ID", async () => {
-        const s = await setup({ uniqueMessageId: true });
+    it("doppelte messageId → 301 mit alter und neuer ID", async () => {
+        const s = await setup();
         s.send("new_message", msgBody());
         await s.reply(1);
         s.send("new_message", msgBody({ text: "zweite" }));
@@ -212,18 +234,41 @@ describe("appMachine — new_message", () => {
         assert.equal(s.Message.rows.length, 2);
     });
 
-    it("Nicht-Mitglieder dürfen nicht in einen Chat schreiben", { todo: "Chat-Mitgliedschaft wird nicht geprüft" }, async () => {
+    it("messageId einer fremden Nachricht → eigene neue ID, fremder Text wird nicht zurückgegeben", async () => {
         const s = await setup();
-        s.send("new_message", msgBody({ senderId: "u-c", senderName: "carol" }), { userId: "u-c" });
-        await until(() => s.client.sent.length === 1 || statusOf(s.actor) !== "active", { label: "Reaktion" });
-        assert.equal(s.Message.rows.length, 0);
+        s.send("new_message", msgBody({ text: "von alice" }));
+        await s.reply(1);
+        s.send("new_message", msgBody({ senderId: "u-a", text: "von bob" }), { userId: "u-b" });
+        await until(() => s.Message.rows.length === 2 && stateOf(s.actor) === '"idle"', { label: "gespeichert" });
+        assert.deepEqual(s.Message.rows.map((m) => [m.senderId, m.text]), [["u-a", "von alice"], ["u-b", "von bob"]]);
+        assert.notEqual(s.Message.rows[1].messageId, msgBody().messageId);
     });
 
-    it("senderId muss zum authentifizierten User passen", { todo: "body.senderId wird nicht gegen userId geprüft → Absender fälschbar" }, async () => {
+    it("Nicht-Mitglied → NOT_CHAT_MEMBER, nichts gespeichert, kein Broadcast/Push", async () => {
+        const s = await setup();
+        // auch wenn sich carol als Mitglied alice ausgibt
+        for (const [i, senderId] of ["u-c", "u-a"].entries()) {
+            s.send("new_message", msgBody({ senderId }), { userId: "u-c" });
+            const res = await s.reply(i + 1);
+            assert.deepEqual(res, { header: "message_response", statusCode: StatusCodes.NOT_CHAT_MEMBER, body: { messageId: msgBody().messageId, chatId: 0 } });
+        }
+        await settle();
+        assert.equal(s.Message.rows.length, 0);
+        assert.equal(s.bobClient.sent.length, 0);
+        assert.equal(pushes.sent.length, 0);
+        assert.equal(s.client.closed, false);
+    });
+
+    it("gefälschter Absender wird durch den authentifizierten User ersetzt", async () => {
         const s = await setup();
         s.send("new_message", msgBody({ senderId: "u-b", senderName: "bob" }));
-        await until(() => s.client.sent.length === 1 || statusOf(s.actor) !== "active", { label: "Reaktion" });
-        assert.equal(s.Message.rows.length, 0);
+        const res = await s.reply();
+        assert.deepEqual([res.body.senderId, res.body.senderName], ["u-a", "alice"]);
+        assert.deepEqual([s.Message.rows[0].senderId, s.Message.rows[0].senderName], ["u-a", "alice"]);
+        assert.deepEqual(s.Message.rows[0].receivers.map((r) => r.userId), ["u-b"]);
+        await until(() => s.bobClient.sent.length === 1, { label: "Broadcast an bob" });
+        const bc = await s.bobClient.decrypted(0);
+        assert.deepEqual([bc.body.senderId, bc.body.senderName], ["u-a", "alice"]);
     });
 });
 
@@ -303,6 +348,7 @@ describe("appMachine — received_message / sync_messages", () => {
         const res = await s.reply(1);
         assert.deepEqual(res.body.messages, []);
         assert.deepEqual(res.body.chats.map((c) => c.chatId), [0], "nur Chat 0 (bob ist nicht in Chat 1)");
+        assert.equal(res.body.chats[0].chatAuth, "", "weder Passwort noch Hash gehen an Mitglieder");
         assert.deepEqual(res.body.chats[0].users.map(({ userId, username, joinedTimestamp }) => ({ userId, username, joinedTimestamp })), [
             { userId: "u-a", username: "alice", joinedTimestamp: "t-a" },
             { userId: "u-b", username: "bob",   joinedTimestamp: "t-b" },

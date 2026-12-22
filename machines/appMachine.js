@@ -1,4 +1,5 @@
 const { uuidv7 } = require("uuidv7");
+const bcrypt = require("bcryptjs");
 const { createMachine, fromPromise, assign } = require("xstate");
 const { sendPushNotification, auth, broadcast, deleteUserData } = require("../util/OtherUtil");
 const { aesGcmEncrypt } = require("../util/CryptUtils");
@@ -7,6 +8,9 @@ const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
 
 // Obergrenze für gepufferte Nachrichten pro Verbindung; darüber wird verworfen.
 const MAX_QUEUED_MESSAGES = 200;
+
+// bcrypt-Kostenfaktor für Chat-Passwörter
+const CHAT_AUTH_ROUNDS = 10;
 
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_MAX_LIMIT = 100;
@@ -555,7 +559,7 @@ const appMachine = createMachine(
                     await Chat.create({
                         chatId:           chatId,
                         chatName:         input.data.body.chatName,
-                        chatAuth:         input.data.body.chatAuth,
+                        chatAuth:         await bcrypt.hash(input.data.body.chatAuth, CHAT_AUTH_ROUNDS),
                         users:            [user._id], // Ersteller ist Mitglied
                         createdById:      user.userId,
                         createdByName:    user.username,
@@ -571,7 +575,7 @@ const appMachine = createMachine(
                         body: {
                             chatId:           createdChat.chatId,
                             chatName:         createdChat.chatName,
-                            chatAuth:         createdChat.chatAuth,
+                            chatAuth:         input.data.body.chatAuth, // nur Echo an den, der es eben eingegeben hat; die DB kennt nur den Hash
                             createdById:      createdChat.createdById,
                             createdByName:    createdChat.createdByName,
                             createdTimestamp: createdChat.createdTimestamp,
@@ -604,7 +608,7 @@ const appMachine = createMachine(
                     }
                 }
 
-                else if (chat.chatAuth !== input.data.body.chatAuth) {
+                else if (typeof input.data.body.chatAuth !== "string" || !await bcrypt.compare(input.data.body.chatAuth, chat.chatAuth)) {
                     return {
                         header: "join_response",
                         statusCode: StatusCodes.CHAT_WRONG_PASSWORD
@@ -664,7 +668,7 @@ const appMachine = createMachine(
                             hasMore,
                             chatId:           chat.chatId,
                             chatName:         chat.chatName,
-                            chatAuth:         chat.chatAuth,
+                            chatAuth:         input.data.body.chatAuth, // nur Echo an den, der es eben eingegeben hat; die DB kennt nur den Hash
                             users:            userList,
                             createdById:      chat.createdById,
                             createdByName:    chat.createdByName,
@@ -685,72 +689,54 @@ const appMachine = createMachine(
                 const authCode = await auth(User, userId, input.data.authToken);
                 const now = new Date().toISOString();
 
-                const chat = await Chat.findOne({ chatId: chatId }).populate("users", "userId");
-                let receiverIds = [];
+                const reject = (statusCode) => ({
+                    header: "message_response",
+                    statusCode,
+                    body: { messageId: input.data.body.messageId, chatId }
+                });
 
-                if (chat != null) receiverIds = chat.users.map(u => u.userId).filter(id => id !== input.data.body.senderId);
-                else throw new Error("Chat not found!");
+                // Nur Number, sonst ließe sich ein Mongo-Operator einschleusen
+                if (!Number.isInteger(chatId)) return reject(StatusCodes.CHAT_NOT_FOUND);
+
+                const chat = await Chat.findOne({ chatId: chatId }).populate("users", "userId username");
+                if (chat == null) return reject(StatusCodes.CHAT_NOT_FOUND);
+
+                // Absender ist immer der authentifizierte User; body.senderId/senderName werden ignoriert
+                const sender = chat.users.find(u => u.userId === userId);
+                if (sender == null) return reject(StatusCodes.NOT_CHAT_MEMBER);
+
+                const receiverIds = chat.users.map(u => u.userId).filter(id => id !== userId);
 
                 let messageId = input.data.body.messageId;
+                const existing = typeof messageId === "string" ? await Message.findOne({ messageId }).lean() : null;
 
                 // Erneut gesendete Nachricht (Client-Reconnect, pending): nur bestätigen, nicht nochmal speichern/broadcasten
-                const existing = await Message.findOne({ messageId }).lean();
-                if (existing != null && existing.senderId === input.data.body.senderId && existing.chatId === chatId && existing.text === input.data.body.text) {
+                if (existing != null && existing.senderId === userId && existing.chatId === chatId && existing.text === input.data.body.text) {
                     return {
                         header: "message_response",
                         statusCode: StatusCodes.SUCCESS,
-                        body: {
-                            messageId:     existing.messageId,
-                            chatId:        existing.chatId,
-                            senderId:      existing.senderId,
-                            senderName:    existing.senderName,
-                            text:          existing.text,
-                            sentTimestamp: existing.sentTimestamp,
-                        }
+                        body: cleanMessage(existing)
                     }
                 }
 
-                try {
-                    await Message.create({
-                        messageId:               messageId,
-                        chatId:                  input.data.body.chatId,
-                        senderId:                input.data.body.senderId,
-                        senderName:              input.data.body.senderName,
-                        text:                    input.data.body.text,
-                        serverReceivedTimestamp: now,
-                        sentTimestamp:           input.data.body.sentTimestamp,
-                        
-                        receivers: receiverIds.map(id => ({
-                            userId: id,
-                            received: false,
-                            receivedTimestamp: "",
-                        })),
-                    });
-                }
+                // ID fehlt oder gehört schon einer anderen Nachricht → neue vergeben
+                if (existing != null || typeof messageId !== "string") messageId = uuidv7();
 
-                catch (err) { // messageId already taken
-                    console.error("Error creating message:", err);
-                    const newMessageId = uuidv7();
-                    messageId = newMessageId;
+                const createdMessage = await Message.create({
+                    messageId,
+                    chatId,
+                    senderId:                userId,
+                    senderName:              sender.username,
+                    text:                    input.data.body.text,
+                    serverReceivedTimestamp: now,
+                    sentTimestamp:           input.data.body.sentTimestamp,
 
-                    await Message.create({
-                        messageId:               newMessageId,
-                        chatId:                  input.data.body.chatId,
-                        senderId:                input.data.body.senderId,
-                        senderName:              input.data.body.senderName,
-                        text:                    input.data.body.text,
-                        serverReceivedTimestamp: now,
-                        sentTimestamp:           input.data.body.sentTimestamp,
-                        
-                        receivers: receiverIds.map(id => ({
-                            userId: id,
-                            received: false,
-                            receivedTimestamp: "",
-                        })),
-                    });
-                }
-                
-                const createdMessage = await Message.findOne({ messageId });
+                    receivers: receiverIds.map(id => ({
+                        userId: id,
+                        received: false,
+                        receivedTimestamp: "",
+                    })),
+                });
                 safeLog(createdMessage);
 
                 const broadcastPayload = {
@@ -770,7 +756,6 @@ const appMachine = createMachine(
                 
                 for (var index in createdMessage.receivers) {
                     let receiver = createdMessage.receivers[index];
-                    if (receiver.userId == input.data.body.senderId) continue;
                     let _user = await User.findOne({ userId: receiver.userId });
                     if (!_user) continue;
                 
@@ -867,7 +852,7 @@ const appMachine = createMachine(
                 const chats = chatDocs.map(c => ({
                     chatId:           c.chatId,
                     chatName:         c.chatName,
-                    chatAuth:         c.chatAuth,
+                    chatAuth:         "", // Klartext ist unbekannt; der Client braucht das Feld als String
                     createdById:      c.createdById,
                     createdByName:    c.createdByName,
                     createdTimestamp: c.createdTimestamp,
