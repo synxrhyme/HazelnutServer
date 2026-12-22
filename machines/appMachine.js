@@ -35,14 +35,42 @@ const receiptStatus = (m) => {
     return m.receivers.every(r => r.received) ? 1 : 0;
 };
 
+// Nur der Absender zeigt Haken an, also geht der neue Stand nur an ihn
+function sendReceipts(wss, entries) {
+    const bySender = new Map();
+    for (const { senderId, messageId, status } of entries) {
+        if (!bySender.has(senderId)) bySender.set(senderId, []);
+        bySender.get(senderId).push({ messageId, status });
+    }
+    for (const [senderId, receipts] of bySender) {
+        broadcast(wss, {
+            header: "message_receipts",
+            body: { receipts, receiversList: [{ userId: senderId }] }
+        });
+    }
+}
+
 // Eine Seite Verlauf: die neuesten `limit` Nachrichten vor beforeMessageId (UUIDv7 = zeitlich
 // sortierbar), aufsteigend sortiert. Eine Nachricht mehr holen, um hasMore zu erkennen.
-async function historyPage(Message, chatId, beforeMessageId, limit, userId) {
+async function historyPage(wss, Message, chatId, beforeMessageId, limit, userId) {
     const filter = { chatId };
     if (beforeMessageId) filter.messageId = { $lt: beforeMessageId };
     const rows = await Message.find(filter).sort({ messageId: -1 }).limit(limit + 1).lean();
+    const page = rows.slice(0, limit).reverse();
+
+    // Beim Senden war sonst niemand im Chat: wer die Nachricht jetzt als Erster lädt, wird ihr Empfänger.
+    // Nachrichten mit Empfängern bleiben unverändert, sonst fiele "gelesen" auf "empfangen" zurück.
+    const adopted = page.filter(m => m.senderId !== userId && !m.receivers?.length);
+    if (adopted.length > 0) {
+        await Message.updateMany(
+            { messageId: { $in: adopted.map(m => m.messageId) }, receivers: { $size: 0 } },
+            { $set: { receivers: [{ userId, received: true, receivedTimestamp: new Date().toISOString(), read: false }] } }
+        );
+        sendReceipts(wss, adopted.map(m => ({ senderId: m.senderId, messageId: m.messageId, status: 1 })));
+    }
+
     return {
-        messages: rows.slice(0, limit).reverse().map(m =>
+        messages: page.map(m =>
             // Haken nur für eigene Nachrichten
             m.senderId === userId ? { ...cleanMessage(m), status: receiptStatus(m) } : cleanMessage(m)),
         hasMore:  rows.length > limit,
@@ -365,6 +393,7 @@ const appMachine = createMachine(
                     id: "fetchingHistory",
                     src: "fetchHistory",
                     input: ({ context }) => ({
+                        wss:          context.wss,
                         client:       context.client,
                         signupData:   context.signupData,
                         identifier:   context.identifier,
@@ -671,7 +700,7 @@ const appMachine = createMachine(
                     }
 
                     // Neueste Seite des Verlaufs für den Neuen; ältere per fetch_history.
-                    const { messages, hasMore } = await historyPage(input.messageModel, chat.chatId, null, HISTORY_PAGE_SIZE);
+                    const { messages, hasMore } = await historyPage(input.wss, input.messageModel, chat.chatId, null, HISTORY_PAGE_SIZE, userId);
 
                     return {
                         header: "join_response",
@@ -828,7 +857,7 @@ const appMachine = createMachine(
 
                 // read_message läuft gleich, setzt aber zusätzlich "gelesen"
                 const isRead = input.data.header === "read_message";
-                const receiptsBySender = new Map();
+                const receipts = [];
 
                 for (const messageId of messageIds) {
                     const filter = { messageId, "receivers.userId": userId };
@@ -840,18 +869,9 @@ const appMachine = createMachine(
 
                     const message = await Message.findOne(filter).lean();
                     const status = message == null ? 0 : receiptStatus(message);
-                    if (status === 0) continue;
-                    if (!receiptsBySender.has(message.senderId)) receiptsBySender.set(message.senderId, []);
-                    receiptsBySender.get(message.senderId).push({ messageId, status });
+                    if (status > 0) receipts.push({ senderId: message.senderId, messageId, status });
                 }
-
-                // Nur der Absender zeigt Haken an, also geht der neue Stand nur an ihn
-                for (const [senderId, receipts] of receiptsBySender) {
-                    broadcast(input.wss, {
-                        header: "message_receipts",
-                        body: { receipts, receiversList: [{ userId: senderId }] }
-                    });
-                }
+                sendReceipts(input.wss, receipts);
 
                 // Bestätigung, damit der Client Gelesenes nach einem Verbindungsabbruch erneut meldet
                 if (isRead) return {
@@ -949,7 +969,7 @@ const appMachine = createMachine(
                 if (chat == null) return reply(StatusCodes.CHAT_NOT_FOUND);
                 if (!chat.users.some(u => u.userId === userId)) return reply(StatusCodes.NOT_CHAT_MEMBER);
 
-                const page = await historyPage(Message, chatId, beforeMessageId, limit, userId);
+                const page = await historyPage(input.wss, Message, chatId, beforeMessageId, limit, userId);
                 return reply(StatusCodes.SUCCESS, page);
             })
         }

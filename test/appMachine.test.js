@@ -299,7 +299,7 @@ describe("appMachine — received_message / sync_messages", () => {
     it("received_message bekommt keine Antwort (auch keinen leeren Frame)", async () => {
         const s = await withMessage();
         s.send("received_message", { messageId: msgBody().messageId, receiverId: "u-b" }, { userId: "u-b" });
-        await until(() => stateOf(s.actor) === '"idle"' && s.Message.rows[0].receivers[0].received, { label: "idle" });
+        await until(() => stateOf(s.actor) === '"idle"' && s.Message.rows[0].receivers[0].received && s.client.sent.length >= 2, { label: "idle" });
         await settle(20);
         assert.equal(s.client.sent.length, 2, "nur message_receipts an den Absender");
         assert.equal((await s.client.decrypted(1)).header, "message_receipts");
@@ -432,10 +432,10 @@ describe("appMachine — received_message / sync_messages", () => {
 
 describe("appMachine — Verlauf (join_chat / fetch_history)", () => {
     const mid = (i) => "0190a000-0000-7000-8000-" + String(i).padStart(12, "0");
-    async function withHistory(n) {
+    async function withHistory(n, receivers = [{ userId: "u-b", received: true, read: false }]) {
         const s = await setup();
         for (let i = 1; i <= n; i++) {
-            await s.Message.create({ ...msgBody({ messageId: mid(i), text: "m" + i }), receivers: [] });
+            await s.Message.create({ ...msgBody({ messageId: mid(i), text: "m" + i }), receivers });
         }
         return s;
     }
@@ -519,6 +519,48 @@ describe("appMachine — Verlauf (join_chat / fetch_history)", () => {
         const res = await s.reply(1);
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.equal(res.body.messages.length, 3);
+    });
+
+    const joinFrames = async (s, frames) => {
+        s.send("join_chat", { chatName: "team", chatAuth: "pw" }, { userId: "u-c" });
+        await until(() => s.client.sent.length >= frames, { label: "Frames nach Beitritt" });
+        await settle();
+        return Promise.all(s.client.sent.map((_, i) => s.client.decrypted(i)));
+    };
+
+    it("Nachricht ohne Empfänger gilt nach dem Beitritt als empfangen, nach dem Lesen als gelesen", async () => {
+        const s = await withHistory(2, []);
+        const frames = await joinFrames(s, 3); // chat_member_joined, message_receipts, join_response
+        const receipts = frames.find((m) => m.header === "message_receipts");
+        assert.deepEqual(receipts.body.receipts, [{ messageId: mid(1), status: 1 }, { messageId: mid(2), status: 1 }]);
+        assert.deepEqual(receipts.body.receiversList, [{ userId: "u-a" }]);
+        assert.deepEqual(s.Message.rows[0].receivers.map((r) => [r.userId, r.received, r.read]), [["u-c", true, false]]);
+
+        s.send("sync_messages", {}, { userId: "u-c" });
+        assert.deepEqual((await s.reply(4)).body.messages, [], "nicht noch einmal als neu zustellen");
+
+        s.send("read_message", { messageIds: [mid(1)] }, { userId: "u-c" });
+        await until(() => s.client.sent.length >= 6, { label: "Lesebestätigung" });
+        const after = await Promise.all([4, 5].map((i) => s.client.decrypted(i)));
+        assert.deepEqual(after.find((m) => m.header === "message_receipts").body.receipts, [{ messageId: mid(1), status: 2 }]);
+    });
+
+    it("Beitritt ändert Nachrichten mit Empfängern nicht (gelesen bleibt gelesen, offen bleibt offen)", async () => {
+        const s = await setup();
+        const bob = (over) => [{ userId: "u-b", received: true, read: true, ...over }];
+        await s.Message.create({ ...msgBody({ messageId: mid(1) }), receivers: bob() });
+        await s.Message.create({ ...msgBody({ messageId: mid(2) }), receivers: bob({ received: false, read: false }) });
+        const before = structuredClone(s.Message.rows);
+        const frames = await joinFrames(s, 2);
+        assert.equal(frames.some((m) => m.header === "message_receipts"), false);
+        assert.deepEqual(s.Message.rows, before);
+    });
+
+    it("eigene Nachrichten ohne Empfänger werden beim Laden nicht als empfangen markiert", async () => {
+        const s = await withHistory(1, []);
+        s.send("fetch_history", { chatId: 0 });
+        assert.equal((await s.reply(1)).body.messages[0].status, 0);
+        assert.deepEqual(s.Message.rows[0].receivers, []);
     });
 });
 

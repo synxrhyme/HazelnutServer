@@ -17,6 +17,8 @@ function fieldMatches(value, cond) {
     if (cond && typeof cond === "object" && !Array.isArray(cond) && "$lt" in cond) {
         return value !== undefined && value < cond.$lt;
     }
+    if (cond && typeof cond === "object" && !Array.isArray(cond) && "$in" in cond) return cond.$in.includes(value);
+    if (cond && typeof cond === "object" && !Array.isArray(cond) && "$size" in cond) return Array.isArray(value) && value.length === cond.$size;
     if (cond && typeof cond === "object" && !Array.isArray(cond) && "$elemMatch" in cond) {
         return Array.isArray(value) && value.some((e) => matches(e, cond.$elemMatch));
     }
@@ -168,7 +170,7 @@ class FakeModel {
             for (const [key, value] of Object.entries(update.$pull ?? {})) {
                 if (Array.isArray(row[key])) row[key] = row[key].filter((e) => (value && typeof value === "object" ? !matches(e, value) : e !== value));
             }
-            for (const [key, value] of Object.entries(update.$set ?? {})) row[key] = value;
+            for (const [key, value] of Object.entries(update.$set ?? {})) row[key] = clone(value);
         }
         return { matchedCount: hits.length, modifiedCount: hits.length };
     }
