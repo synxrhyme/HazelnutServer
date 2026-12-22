@@ -9,7 +9,7 @@ const { WebSocketServer } = require("ws");
 const { mainMachine }     = require("./machines/mainMachine");
 const { rl, safeLog } = require("./util/ServerControl");
 const { createWebApp }        = require("./util/WebApp");
-const { handleClientMessage } = require("./util/MessageRouter");
+const { attachClient }        = require("./util/MessageRouter");
 const { createReplHandler }   = require("./util/ReplCommands");
 
 const { ChatScheme }      = require("./schemes/ChatScheme");
@@ -59,17 +59,7 @@ wss.on("connection", (client) => {
         }
     });
 
-    service.start();
-
-    service.subscribe((state) => {
-        safeLog("State:", state.value);
-    });
-
-    client.on("message", (msg) => handleClientMessage(client, service, msg));
-
-    client.on("close", () => {
-        safeLog("Connection closed");
-    });
+    attachClient(client, service);
 });
 
 module.exports = { wss, User, Message, Chat };

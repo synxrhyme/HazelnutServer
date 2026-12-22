@@ -1,8 +1,13 @@
-const { req, consoleOutput, resetCaptures } = require("./helpers/setup");
+const { req, JWT_SECRET, ID, consoleOutput, resetCaptures } = require("./helpers/setup");
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 
-const { handleClientMessage } = req("util/MessageRouter.js");
+const { WebSocketServer, WebSocket } = require("ws");
+const { createActor } = require("xstate");
+
+const { handleClientMessage, attachClient } = req("util/MessageRouter.js");
+const { mainMachine } = req("machines/mainMachine.js");
+const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, encFrame } = require("./helpers/fakes");
 
 function fakeService() {
@@ -62,13 +67,55 @@ describe("MessageRouter.handleClientMessage", () => {
         assert.equal(consoleOutput.warn.length, 1);
     });
 
-    it("kein JSON → wirft (main.js fängt das nicht ab)", async () => {
+    it("kein JSON → wirft (attachClient schließt dann die Verbindung)", async () => {
         await assert.rejects(handleClientMessage(new FakeClient(), fakeService(), Buffer.from("nope")));
     });
+});
 
-    it("enc vor abgeschlossenem Handshake wird sauber abgewiesen", { todo: "wirft (unhandled rejection in main.js), Verbindung bleibt hängen; sollte ignorieren oder schließen" }, async () => {
-        const client = new FakeClient({ sessionKey: undefined });
-        const frame = await encFrame(Buffer.alloc(32), { header: "x" });
-        await assert.doesNotReject(handleClientMessage(client, fakeService(), raw(frame)));
-    });
+// Echter ws-Server: ein unbehandelter Fehler würde hier (wie in main.js) den Prozess beenden.
+describe("MessageRouter.attachClient", () => {
+    async function connect(t, machineError) {
+        const models = createModels({});
+        const wss = new WebSocketServer({ port: 0, maxPayload: 10 * 1024 });
+        t.after(() => { wss.clients.forEach((c) => c.terminate()); wss.close(); });
+        wss.on("connection", (client) => {
+            const service = createActor(mainMachine, { input: {
+                wss, client, jwtSecretKey: JWT_SECRET, userModel: models.User, messageModel: models.Message, chatModel: models.Chat,
+            } });
+            attachClient(client, machineError ? failingService(machineError) : service);
+        });
+        await new Promise((r) => wss.on("listening", r));
+        const open = async () => {
+            const ws = new WebSocket("ws://127.0.0.1:" + wss.address().port);
+            await new Promise((r) => ws.on("open", r));
+            return ws;
+        };
+        return { open };
+    }
+    // Actor, der beim ersten Event mit einem Fehler endet (wie die error-Zustände der Machines)
+    const { createMachine } = require("xstate");
+    const failingService = (msg) => createActor(createMachine({
+        on: { "*": { actions: () => { throw new Error(msg); } } },
+    }));
+
+    const cases = {
+        "Frame über maxPayload": ["x".repeat(11 * 1024)],
+        "kein JSON": ["x"],
+        "JSON null": ["null"],
+        "enc vor dem Handshake": [JSON.stringify({ type: "enc", iv: "", data: "", tag: "" })],
+        "Fehler in der Machine": [JSON.stringify({ type: "key_exchange" }), "kaputt"],
+    };
+    for (const [name, [frame, machineError]] of Object.entries(cases)) {
+        it(`${name} → nur diese Verbindung wird geschlossen`, async (t) => {
+            const { open } = await connect(t, machineError);
+            const other = await open();
+            const bad = await open();
+            const closed = new Promise((r) => bad.on("close", r));
+            bad.send(frame);
+            await closed;
+            const pong = new Promise((r) => other.on("message", (m) => r(JSON.parse(m))));
+            other.send(JSON.stringify({ type: "ping" }));
+            assert.deepEqual(await pong, { type: "pong" });
+        });
+    }
 });

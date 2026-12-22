@@ -32,4 +32,23 @@ async function handleClientMessage(client, service, msg) {
     }
 }
 
-module.exports = { handleClientMessage };
+// Verbindet einen Socket mit seinem Actor. Fehler einer Verbindung dürfen nur diese Verbindung
+// beenden: ohne die Handler hier beendet jeder davon den ganzen Prozess.
+function attachClient(client, service) {
+    const drop = (err) => {
+        safeLog("Connection error, closing:", err?.message);
+        client.close();
+    };
+
+    service.subscribe({
+        next:  (state) => safeLog("State:", state.value),
+        error: drop,
+    });
+    service.start();
+
+    client.on("message", (msg) => handleClientMessage(client, service, msg).catch(drop));
+    client.on("error", drop); // z. B. Frame größer als maxPayload
+    client.on("close", () => safeLog("Connection closed"));
+}
+
+module.exports = { handleClientMessage, attachClient };
