@@ -38,6 +38,7 @@ const ResponseHeaders = Object.freeze({
     join_chat:        "join_response",
     new_message:      "message_response",
     received_message: "received_message_response",
+    read_message:     "read_message_response",
     sync_messages:    "sync_messages_response",
     fetch_history:    "fetch_history_response",
     delete_account:   "delete_account_response",

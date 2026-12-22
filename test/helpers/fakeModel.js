@@ -166,7 +166,7 @@ class FakeModel {
         const hits = this.rows.filter((r) => matches(r, filter));
         for (const row of hits) {
             for (const [key, value] of Object.entries(update.$pull ?? {})) {
-                if (Array.isArray(row[key])) row[key] = row[key].filter((e) => e !== value);
+                if (Array.isArray(row[key])) row[key] = row[key].filter((e) => (value && typeof value === "object" ? !matches(e, value) : e !== value));
             }
             for (const [key, value] of Object.entries(update.$set ?? {})) row[key] = value;
         }

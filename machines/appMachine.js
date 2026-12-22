@@ -15,6 +15,9 @@ const CHAT_AUTH_ROUNDS = 10;
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_MAX_LIMIT = 100;
 
+// shortcut: Quittungen beim Sync nur für die neuesten eigenen Nachrichten, bei Bedarf blättern
+const SYNC_RECEIPTS_LIMIT = 200;
+
 // Felder wie broadcast_message (ohne _id/receivers), damit der Client sie direkt speichern kann.
 const cleanMessage = (m) => ({
     messageId:     m.messageId,
@@ -25,14 +28,23 @@ const cleanMessage = (m) => ({
     sentTimestamp: m.sentTimestamp,
 });
 
+// Stand für den Absender: 0 = gesendet, 1 = von allen empfangen, 2 = von allen gelesen
+const receiptStatus = (m) => {
+    if (!m.receivers?.length) return 0;
+    if (m.receivers.every(r => r.read)) return 2;
+    return m.receivers.every(r => r.received) ? 1 : 0;
+};
+
 // Eine Seite Verlauf: die neuesten `limit` Nachrichten vor beforeMessageId (UUIDv7 = zeitlich
 // sortierbar), aufsteigend sortiert. Eine Nachricht mehr holen, um hasMore zu erkennen.
-async function historyPage(Message, chatId, beforeMessageId, limit) {
+async function historyPage(Message, chatId, beforeMessageId, limit, userId) {
     const filter = { chatId };
     if (beforeMessageId) filter.messageId = { $lt: beforeMessageId };
     const rows = await Message.find(filter).sort({ messageId: -1 }).limit(limit + 1).lean();
     return {
-        messages: rows.slice(0, limit).reverse().map(cleanMessage),
+        messages: rows.slice(0, limit).reverse().map(m =>
+            // Haken nur für eigene Nachrichten
+            m.senderId === userId ? { ...cleanMessage(m), status: receiptStatus(m) } : cleanMessage(m)),
         hasMore:  rows.length > limit,
     };
 }
@@ -145,7 +157,7 @@ const appMachine = createMachine(
                                 target: "#app.handlingNewMessage"
                             },
                             {
-                                guard: ({ context }) => context.currentMessage?.header === "received_message",
+                                guard: ({ context }) => ["received_message", "read_message"].includes(context.currentMessage?.header),
                                 target: "#app.handlingReceivedMessage"
                             },
                             {
@@ -283,6 +295,7 @@ const appMachine = createMachine(
                     id: "handlingReceivedMessage",
                     src: "receivedMessage",
                     input: ({ context }) => ({
+                        wss:          context.wss,
                         client:       context.client,
                         signupData:   context.signupData,
                         identifier:   context.identifier,
@@ -813,17 +826,39 @@ const appMachine = createMachine(
                 messageIds = messageIds.filter(id => typeof id === "string");
                 const now = new Date().toISOString();
 
+                // read_message läuft gleich, setzt aber zusätzlich "gelesen"
+                const isRead = input.data.header === "read_message";
+                const receiptsBySender = new Map();
+
                 for (const messageId of messageIds) {
-                    await Message.updateOne(
-                        { messageId, "receivers.userId": userId },
-                        {
-                            $set: {
-                                "receivers.$.received": true,
-                                "receivers.$.receivedTimestamp": now,
-                            },
-                        }
-                    );
+                    const filter = { messageId, "receivers.userId": userId };
+                    await Message.updateOne(filter, {
+                        $set: isRead
+                            ? { "receivers.$.received": true, "receivers.$.read": true }
+                            : { "receivers.$.received": true, "receivers.$.receivedTimestamp": now },
+                    });
+
+                    const message = await Message.findOne(filter).lean();
+                    const status = message == null ? 0 : receiptStatus(message);
+                    if (status === 0) continue;
+                    if (!receiptsBySender.has(message.senderId)) receiptsBySender.set(message.senderId, []);
+                    receiptsBySender.get(message.senderId).push({ messageId, status });
                 }
+
+                // Nur der Absender zeigt Haken an, also geht der neue Stand nur an ihn
+                for (const [senderId, receipts] of receiptsBySender) {
+                    broadcast(input.wss, {
+                        header: "message_receipts",
+                        body: { receipts, receiversList: [{ userId: senderId }] }
+                    });
+                }
+
+                // Bestätigung, damit der Client Gelesenes nach einem Verbindungsabbruch erneut meldet
+                if (isRead) return {
+                    header: "read_message_response",
+                    statusCode: StatusCodes.SUCCESS,
+                    body: { messageIds }
+                };
             }),
 
             syncMessages: fromPromise(async ({ input }) => {
@@ -840,6 +875,15 @@ const appMachine = createMachine(
                 .lean();
 
                 const messages = missed.map(cleanMessage);
+
+                // Haken der eigenen Nachrichten, die sich geändert haben können, während der User offline war
+                const own = await Message.find({ senderId: userId })
+                    .sort({ messageId: -1 })
+                    .limit(SYNC_RECEIPTS_LIMIT)
+                    .lean();
+                const receipts = own
+                    .map(m => ({ messageId: m.messageId, status: receiptStatus(m) }))
+                    .filter(r => r.status > 0);
 
                 // Aktuelle Mitglieder aller Chats des Users, damit Clients, die offline waren,
                 // verpasste chat_member_joined nachholen können (Client ergänzt nur, idempotent).
@@ -867,7 +911,7 @@ const appMachine = createMachine(
                 return {
                     header: "sync_messages_response",
                     statusCode: StatusCodes.SUCCESS,
-                    body: { messages, chats }
+                    body: { messages, chats, receipts }
                 }
             }),
 
@@ -905,7 +949,7 @@ const appMachine = createMachine(
                 if (chat == null) return reply(StatusCodes.CHAT_NOT_FOUND);
                 if (!chat.users.some(u => u.userId === userId)) return reply(StatusCodes.NOT_CHAT_MEMBER);
 
-                const page = await historyPage(Message, chatId, beforeMessageId, limit);
+                const page = await historyPage(Message, chatId, beforeMessageId, limit, userId);
                 return reply(StatusCodes.SUCCESS, page);
             })
         }

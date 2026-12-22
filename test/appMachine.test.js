@@ -301,7 +301,8 @@ describe("appMachine — received_message / sync_messages", () => {
         s.send("received_message", { messageId: msgBody().messageId, receiverId: "u-b" }, { userId: "u-b" });
         await until(() => stateOf(s.actor) === '"idle"' && s.Message.rows[0].receivers[0].received, { label: "idle" });
         await settle(20);
-        assert.equal(s.client.sent.length, 1);
+        assert.equal(s.client.sent.length, 2, "nur message_receipts an den Absender");
+        assert.equal((await s.client.decrypted(1)).header, "message_receipts");
     });
 
     it("sync_messages liefert nur nicht empfangene Nachrichten des Users", async () => {
@@ -312,7 +313,7 @@ describe("appMachine — received_message / sync_messages", () => {
         await until(() => s.Message.rows[0].receivers[0].received && stateOf(s.actor) === '"idle"', { label: "received" });
 
         s.send("sync_messages", {}, { userId: "u-b" });
-        const res = await s.reply(3);
+        const res = await s.reply(4); // Frame 3 = message_receipts an den Absender
         assert.equal(res.header, "sync_messages_response");
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.deepEqual(res.body.messages.map((m) => m.text), ["zwei"]);
@@ -326,7 +327,7 @@ describe("appMachine — received_message / sync_messages", () => {
         s.send("received_message", { messageIds: [msgBody().messageId, "0190a000-0000-7000-8000-000000000002"] }, { userId: "u-b" });
         await until(() => s.Message.rows.every((m) => m.receivers[0].received) && stateOf(s.actor) === '"idle"', { label: "alle markiert" });
         s.send("sync_messages", {}, { userId: "u-b" });
-        assert.deepEqual((await s.reply(3)).body.messages, []);
+        assert.deepEqual((await s.reply(4)).body.messages, []); // Frame 3 = message_receipts an den Absender
     });
 
     it("received_message kann nicht für fremde Empfänger quittieren", async () => {
@@ -335,6 +336,71 @@ describe("appMachine — received_message / sync_messages", () => {
         await until(() => stateOf(s.actor) === '"idle"', { label: "idle" });
         await settle(20);
         assert.equal(s.Message.rows[0].receivers[0].received, false);
+    });
+
+    // Dritter im Chat: Haken erst, wenn alle so weit sind
+    async function withGroupMessage() {
+        const s = await setup();
+        s.Chat.rows[0].users.push(s.User.rows.find((u) => u.userId === "u-c")._id);
+        s.send("new_message", msgBody());
+        await s.reply(1);
+        const ack = async (header, userId) => {
+            const before = s.client.sent.length;
+            s.send(header, { messageIds: [id] }, { userId });
+            await until(() => stateOf(s.actor) === '"idle"', { label: header });
+            await settle(20);
+            return Promise.all(s.client.sent.slice(before).map((_, i) => s.client.decrypted(before + i)));
+        };
+        const receipts = (frames) => frames.filter((f) => f.header === "message_receipts").flatMap((f) => f.body.receipts);
+        return { ...s, ack, receipts };
+    }
+    const id = msgBody().messageId;
+
+    it("message_receipts geht an den Absender, sobald alle empfangen bzw. gelesen haben", async () => {
+        const s = await withGroupMessage();
+        const bobFrames = s.bobClient.sent.length;
+        assert.deepEqual(s.receipts(await s.ack("received_message", "u-b")), [], "carol fehlt noch");
+        assert.deepEqual(s.receipts(await s.ack("received_message", "u-c")), [{ messageId: id, status: 1 }]);
+        assert.deepEqual(s.receipts(await s.ack("read_message", "u-b")), [{ messageId: id, status: 1 }]);
+        assert.deepEqual(s.receipts(await s.ack("read_message", "u-c")), [{ messageId: id, status: 2 }]);
+        assert.equal(s.bobClient.sent.length, bobFrames, "andere Mitglieder bekommen keine Quittungen");
+    });
+
+    it("read_message wird bestätigt und zählt auch ohne vorheriges received_message", async () => {
+        const s = await withGroupMessage();
+        const frames = await s.ack("read_message", "u-b");
+        assert.deepEqual(frames, [{ header: "read_message_response", statusCode: StatusCodes.SUCCESS, body: { messageIds: [id] } }]);
+        assert.equal(s.Message.rows[0].receivers.find((r) => r.userId === "u-b").received, true);
+    });
+
+    it("read_message von Nicht-Empfängern ändert nichts und meldet nichts", async () => {
+        const s = await withMessage();
+        s.send("read_message", { messageIds: [id] }, { userId: "u-c" });
+        await s.reply(2);
+        await settle(20);
+        assert.equal(s.client.sent.length, 2, "nur die Bestätigung");
+        assert.ok(!s.Message.rows[0].receivers[0].read);
+    });
+
+    it("sync_messages und fetch_history liefern dem Absender den verpassten Stand", async () => {
+        const s = await withGroupMessage();
+        await s.ack("read_message", "u-b");
+        await s.ack("read_message", "u-c");
+        const [sync] = await s.ack("sync_messages", "u-a");
+        assert.deepEqual(sync.body.receipts, [{ messageId: id, status: 2 }]);
+        const [syncBob] = await s.ack("sync_messages", "u-b");
+        assert.deepEqual(syncBob.body.receipts, [], "nur eigene Nachrichten");
+        s.send("fetch_history", { chatId: 0 });
+        const history = await s.reply(s.client.sent.length + 1);
+        assert.equal(history.body.messages[0].status, 2);
+    });
+
+    it("gelöschtes Konto blockiert den Haken nicht", async () => {
+        const s = await withGroupMessage();
+        await s.ack("read_message", "u-b");
+        await s.ack("delete_account", "u-c");
+        const [sync] = await s.ack("sync_messages", "u-a");
+        assert.deepEqual(sync.body.receipts, [{ messageId: id, status: 2 }]);
     });
 
     it("sync_messages liefert die Mitglieder aller eigenen Chats (für verpasste Beitritte)", async () => {

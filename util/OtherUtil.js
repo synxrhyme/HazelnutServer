@@ -71,6 +71,8 @@ async function deleteUserData(User, Chat, Message, user) {
         User.deleteOne({ _id: user._id }),
         Chat.updateMany({ users: user._id }, { $pull: { users: user._id } }),
         Message.deleteMany({ senderId: user.userId }),
+        // Sonst könnten Nachrichten an ihn nie als von allen gelesen gelten
+        Message.updateMany({ "receivers.userId": user.userId }, { $pull: { receivers: { userId: user.userId } } }),
     ]);
 }
 
