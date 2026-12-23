@@ -56,7 +56,7 @@ describe("REPL: delete_chat", () => {
         assert.match(s.out.at(-1), /team vollständig gelöscht/);
     });
 
-    it("löscht auch die Nachrichten des Chats", { todo: "filtert Message.chatId (Number) mit chat._id (ObjectId) → Nachrichten bleiben liegen" }, async () => {
+    it("löscht auch die Nachrichten des Chats", async () => {
         const s = await setup();
         await s.handle("delete_chat team");
         assert.deepEqual(s.Message.rows.map((m) => m.messageId), ["m3"]);

@@ -44,7 +44,7 @@ function createReplHandler({ wss, User, Chat, Message, log = safeLog }) {
                 try {
                     await Promise.all([
                         Chat.deleteOne({ chatId: chat.chatId }),
-                        Message.deleteMany({ chatId: chat._id }),
+                        Message.deleteMany({ chatId: chat.chatId }),
                     ]);
                     log(`[cmd] Chat ${chatName} vollständig gelöscht`);
                 } catch (err) {
