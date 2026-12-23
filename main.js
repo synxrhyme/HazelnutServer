@@ -8,7 +8,7 @@ const { WebSocketServer } = require("ws");
 
 const { mainMachine }     = require("./machines/mainMachine");
 const { rl, safeLog } = require("./util/ServerControl");
-const { createWebApp }        = require("./util/WebApp");
+const { createWebApp, hasWebsite } = require("./util/WebApp");
 const { attachClient }        = require("./util/MessageRouter");
 const { createReplHandler }   = require("./util/ReplCommands");
 
@@ -19,8 +19,8 @@ const { UserScheme }      = require("./schemes/UserScheme");
 admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
 const JWT_SECRET_KEY = process.env.JWT_SECRET;
 
-const app = createWebApp();
-app.listen(1001, () => safeLog("HTTPS Server listening on port 1001"));
+// public/ liegt nicht im Repo: Wer nur den Chat-Server betreibt, hat keine Website
+if (hasWebsite()) createWebApp().listen(1001, () => safeLog("Website listening on port 1001"));
 
 const dbConnection = mongoose.createConnection(process.env.MONGO_URI);
 const wss = new WebSocketServer({ port: 1002, maxPayload: 10 * 1024 });

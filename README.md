@@ -61,7 +61,7 @@ Du brauchst Node.js ab Version 20, eine MongoDB und ein Firebase-Projekt für Pu
    npm start
    ```
 
-Der WebSocket läuft auf Port 1002, die Website auf Port 1001. Die App erwartet TLS (`wss://`), davor gehört also ein Reverse Proxy. Die Dateien der Website (`public/`) liegen nicht in diesem Repository.
+Der Server läuft auf Port 1002. Die App erwartet TLS (`wss://`), davor gehört also ein Reverse Proxy.
 
 `.env` und `serviceAccountKey.json` enthalten Geheimnisse und dürfen nicht ins Repository.
 
@@ -71,7 +71,7 @@ Der WebSocket läuft auf Port 1002, die Website auf Port 1001. Die App erwartet 
 npm test
 ```
 
-Ohne den Ordner `public/` schlagen die Tests der Website fehl, die übrigen laufen auch so.
+Die Tests der Website werden übersprungen, weil ihre Dateien nicht in diesem Repository liegen.
 
 ### Befehle in der Serverkonsole
 

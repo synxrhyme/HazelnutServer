@@ -2,11 +2,26 @@ const { req, ROOT } = require("./helpers/setup");
 const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
-const { createWebApp } = req("util/WebApp.js");
+const { createWebApp, hasWebsite } = req("util/WebApp.js");
 
-describe("WebApp (Port 1001, Website)", () => {
+describe("hasWebsite", () => {
+    it("nur wahr, wenn der Ordner eine index.html enthält", () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hazelnut-web-"));
+        try {
+            assert.equal(hasWebsite(path.join(dir, "fehlt")), false);
+            assert.equal(hasWebsite(dir), false);
+            fs.writeFileSync(path.join(dir, "index.html"), "");
+            assert.equal(hasWebsite(dir), true);
+        } finally {
+            fs.rmSync(dir, { recursive: true });
+        }
+    });
+});
+
+describe("WebApp (Port 1001, Website)", { skip: !hasWebsite() && "public/ fehlt" }, () => {
     let server, base;
     const publicDir = path.join(ROOT, "public");
     const file = (name) => fs.readFileSync(path.join(publicDir, name), "utf8");

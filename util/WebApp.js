@@ -1,8 +1,15 @@
 const express = require("express");
 const path    = require("path");
+const fs      = require("fs");
+
+const PUBLIC_DIR = path.join(__dirname, "..", "public");
+
+function hasWebsite(publicDir = PUBLIC_DIR) {
+    return fs.existsSync(path.join(publicDir, "index.html"));
+}
 
 // Website (Port 1001). Aus main.js extrahiert, damit sie ohne listen() testbar ist.
-function createWebApp(publicDir = path.join(__dirname, "..", "public")) {
+function createWebApp(publicDir = PUBLIC_DIR) {
     const app = express();
 
     app.use(express.static(publicDir, {
@@ -37,4 +44,4 @@ function createWebApp(publicDir = path.join(__dirname, "..", "public")) {
     return app;
 }
 
-module.exports = { createWebApp };
+module.exports = { createWebApp, hasWebsite };
