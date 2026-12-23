@@ -1,4 +1,4 @@
-const { req, JWT_SECRET, ID, consoleOutput, resetCaptures } = require("./helpers/setup");
+const { req, JWT_SECRET, ID, consoleOutput, logged, resetCaptures } = require("./helpers/setup");
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -48,6 +48,38 @@ describe("MessageRouter.handleClientMessage", () => {
         const inner = { header: "auth", body: { type: "login" }, userId: "u1", authToken: "t" };
         await handleClientMessage(client, service, raw(await encFrame(client.sessionKey, inner)));
         assert.deepEqual(service.events, [{ type: "WS_MESSAGE_ENCRYPTED", parsed: inner }]);
+    });
+
+    it("wiederholter enc-Frame wird abgelehnt, auch mit anders geschriebenem IV", async () => {
+        const client = new FakeClient();
+        const service = fakeService();
+        const frame = await encFrame(client.sessionKey, { header: "new_message" });
+        await handleClientMessage(client, service, raw(frame));
+        await assert.rejects(handleClientMessage(client, service, raw(frame)), /wiederholt/);
+        await assert.rejects(handleClientMessage(client, service, raw({ ...frame, iv: " " + frame.iv })), /wiederholt/);
+        assert.equal(service.events.length, 1);
+
+        await handleClientMessage(client, service, raw(await encFrame(client.sessionKey, { header: "new_message" })));
+        assert.equal(service.events.length, 2, "gleicher Inhalt in neuem Frame bleibt erlaubt");
+    });
+
+    it("Konsole zeigt weder Inhalt noch Token", async () => {
+        const client = new FakeClient();
+        const inner = { header: "new_message", body: { text: "GEHEIM" }, authToken: "GEHEIM" };
+        await handleClientMessage(client, fakeService(), raw(await encFrame(client.sessionKey, inner)));
+        await handleClientMessage(client, fakeService(), raw({ type: "foo", text: "GEHEIM" }));
+        assert.match(logged(), /new_message/);
+        assert.doesNotMatch(logged(), /GEHEIM/);
+    });
+
+    it("Konsole zitiert bei kaputtem JSON nicht den Inhalt", async () => {
+        const client = Object.assign(new (require("node:events"))(), { closed: false, close() { this.closed = true; } });
+        attachClient(client, { subscribe() {}, start() {}, send() {} });
+        client.emit("message", Buffer.from("GEHEIM"));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(client.closed, true);
+        assert.match(logged(), /ungültiges JSON/);
+        assert.doesNotMatch(logged(), /GEHEIM/);
     });
 
     it("enc mit falschem Schlüssel wird abgelehnt und nicht weitergeleitet", async () => {

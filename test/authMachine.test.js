@@ -1,4 +1,4 @@
-const { req, JWT_SECRET, ID, resetCaptures } = require("./helpers/setup");
+const { req, JWT_SECRET, ID, logged, resetCaptures } = require("./helpers/setup");
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
@@ -7,7 +7,7 @@ const { authMachine } = req("machines/authMachine.js");
 const { StatusCodes } = req("schemes/StatusCodes.js");
 const { generateAuthToken } = req("util/TokenGeneration.js");
 const { createModels } = require("./helpers/fakeModel");
-const { FakeClient, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
+const { FakeClient, deviceKey, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
 
 beforeEach(resetCaptures);
 
@@ -33,31 +33,37 @@ const login = (userId, authToken) => ({ header: "auth", body: { type: "login", u
 const expiredToken = (userId) => jwt.sign({ userId, exp: Math.floor(Date.now() / 1000) - 5 }, JWT_SECRET);
 const signup = (s, username, fcmToken) => {
     s.send({ header: "auth", body: { type: "signup" } });
-    s.send({ header: "auth_request", body: { type: "signup", username, fcmToken } });
+    s.send({ header: "auth_request", body: { type: "signup", username, fcmToken, ...deviceKey().proof(s.client.sessionKey) } });
 };
 
 describe("authMachine — Signup (zweistufig)", () => {
     it("auth/signup → auth_request/signup → registration_response SUCCESS", async () => {
         const s = await setup({ withUser: false });
+        const device = deviceKey();
         s.send({ header: "auth", body: { type: "signup" } });
         assert.equal(stateOf(s.actor), '"waitingForSignup"');
 
-        s.send({ header: "auth_request", body: { type: "signup", username: "bob", fcmToken: "fcm-bob-0123456789xyz" } });
+        s.send({ header: "auth_request", body: { type: "signup", username: "bob", fcmToken: "fcm-bob-0123456789xyz", ...device.proof(s.client.sessionKey) } });
         const res = await s.reply();
 
         assert.equal(res.header, "registration_response");
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.equal(res.status, undefined, "kein altes String-Feld mehr");
-        assert.deepEqual(Object.keys(res.body).sort(), ["authToken", "createdTimestamp", "fcmToken", "refreshToken", "userId", "username"]);
+        assert.deepEqual(Object.keys(res.body).sort(), ["authToken", "createdTimestamp", "fcmToken", "userId", "username"]);
         assert.equal(res.body.username, "bob");
         assert.equal(jwt.verify(res.body.authToken, JWT_SECRET).userId, res.body.userId);
-        assert.match(res.body.refreshToken, /^[0-9a-f]{128}$/);
 
         const stored = s.User.rows.find((u) => u.username === "bob");
         assert.equal(stored.userId, res.body.userId);
-        assert.equal(stored.refreshToken, res.body.refreshToken);
+        assert.equal(stored.deviceKeyHash, device.hash, "nur der Hash des Geräteschlüssels");
+        assert.equal(stored.refreshToken, undefined);
         assert.equal(statusOf(s.actor), "done");
         assert.equal(stateOf(s.actor), '"authenticatedThroughSignup"');
+
+        assert.match(logged(), /registration_response/);
+        for (const secret of [res.body.authToken, res.body.fcmToken]) {
+            assert.ok(!logged().includes(secret), "Token darf nicht in der Konsole landen");
+        }
     });
 
     it("vergebener Username → USERNAME_TAKEN, kein neuer User", async () => {
@@ -91,7 +97,7 @@ describe("authMachine — Signup (zweistufig)", () => {
         await until(() => stateOf(s.actor) === '"waitingForSignup"', { label: "waitingForSignup" });
         assert.equal(statusOf(s.actor), "active");
 
-        s.send({ header: "auth_request", body: { type: "signup", username: "alice2", fcmToken: "neu-0123456789" } });
+        s.send({ header: "auth_request", body: { type: "signup", username: "alice2", fcmToken: "neu-0123456789", ...deviceKey().proof(s.client.sessionKey) } });
         const res = await s.reply(2);
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.equal(res.body.username, "alice2");
@@ -104,6 +110,77 @@ describe("authMachine — Signup (zweistufig)", () => {
         await settle();
         assert.equal(stateOf(s.actor), '"waitingForSignup"');
         assert.equal(s.client.sent.length, 0);
+    });
+});
+
+describe("authMachine — Geräteschlüssel", () => {
+    const refresh = (s, body) => s.send({ header: "refresh_request", body: { userId: "u1", ...body } });
+    async function bound() {
+        const s = await setup();
+        const device = deviceKey();
+        Object.assign(s.User.rows[0], { deviceKeyHash: device.hash, refreshToken: undefined });
+        return { ...s, device, key: s.client.sessionKey };
+    }
+
+    it("Signup ohne gültige Unterschrift → kein Konto", async () => {
+        const s = await setup({ withUser: false });
+        s.send({ header: "auth", body: { type: "signup" } });
+        s.send({ header: "auth_request", body: { type: "signup", username: "bob", fcmToken: "fcm-bob-0123456789" } });
+        assert.deepEqual(await s.reply(), { header: "registration_response", statusCode: StatusCodes.UNKNOWN_ERROR });
+        assert.equal(s.User.rows.length, 0);
+    });
+
+    it("passender Schlüssel → neuer Auth-Token", async () => {
+        const s = await bound();
+        refresh(s, s.device.proof(s.key, "u1"));
+        const res = await s.reply();
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.equal(jwt.verify(res.body.authToken, JWT_SECRET).userId, "u1");
+    });
+
+    const attacks = {
+        "fremder Schlüssel":                       (s) => deviceKey().proof(s.key, "u1"),
+        "Unterschrift aus einer anderen Verbindung": (s) => s.device.proof(Buffer.alloc(32, 9), "u1"),
+        "Unterschrift für ein anderes Konto":        (s) => s.device.proof(s.key, "u2"),
+        "bekannter öffentlicher Schlüssel, fremde Unterschrift": (s) => ({ ...deviceKey().proof(s.key, "u1"), deviceKey: s.device.proof(s.key, "u1").deviceKey }),
+        "nur der Hash aus der Datenbank":            (s) => ({ deviceKey: s.device.hash, deviceSignature: "" }),
+        "altes Refresh-Token":                       () => ({ token: "r1" }),
+        "keine Felder":                              () => ({}),
+    };
+    for (const [name, body] of Object.entries(attacks)) {
+        it(`${name} → AUTH_TOKEN_INVALID`, async () => {
+            const s = await bound();
+            refresh(s, body(s));
+            const res = await s.reply();
+            assert.equal(res.statusCode, StatusCodes.AUTH_TOKEN_INVALID);
+            assert.equal(res.body.authToken, undefined);
+        });
+    }
+
+    it("altes Konto: Refresh-Token + Schlüssel hinterlegt den Schlüssel, danach gilt nur noch er", async () => {
+        const s = await setup();
+        const device = deviceKey();
+        const proof = device.proof(s.client.sessionKey, "u1");
+        refresh(s, { token: "r1", ...proof });
+        assert.equal((await s.reply(1)).statusCode, StatusCodes.SUCCESS);
+        assert.equal(s.User.rows[0].deviceKeyHash, device.hash);
+        assert.equal(s.User.rows[0].refreshToken, undefined);
+
+        await until(() => stateOf(s.actor) === '"idle"', { label: "idle" });
+        refresh(s, { token: "r1" });
+        assert.equal((await s.reply(2)).statusCode, StatusCodes.AUTH_TOKEN_INVALID);
+        // Antwort verloren gegangen: die App schickt beides noch einmal
+        await until(() => stateOf(s.actor) === '"idle"', { label: "idle" });
+        refresh(s, { token: "r1", ...proof });
+        assert.equal((await s.reply(3)).statusCode, StatusCodes.SUCCESS);
+    });
+
+    it("altes Konto: Schlüssel ohne gültiges Refresh-Token wird nicht hinterlegt", async () => {
+        const s = await setup();
+        refresh(s, { token: "falsch", ...deviceKey().proof(s.client.sessionKey, "u1") });
+        assert.equal((await s.reply()).statusCode, StatusCodes.AUTH_TOKEN_INVALID);
+        assert.equal(s.User.rows[0].deviceKeyHash, undefined);
+        assert.equal(s.User.rows[0].refreshToken, "r1");
     });
 });
 
@@ -195,10 +272,20 @@ describe("authMachine — Token-Refresh", () => {
         assert.equal(s.User.calls.filter(([op]) => op === "findOne").length, 0);
     });
 
-    it("falscher Refresh-Token wird abgelehnt", { todo: "body.token wird nicht geprüft — jeder mit einer userId bekommt einen gültigen Auth-Token" }, async () => {
+    for (const token of ["geklaut-oder-falsch", "r2", "", undefined, null, { $ne: null }, ["r1"]]) {
+        it(`falscher Refresh-Token (${JSON.stringify(token)}) → AUTH_TOKEN_INVALID ohne neuen Auth-Token`, async () => {
+            const s = await setup();
+            s.send({ header: "refresh_request", body: { userId: "u1", token } });
+            const res = await s.reply();
+            assert.equal(res.statusCode, StatusCodes.AUTH_TOKEN_INVALID);
+            assert.equal(res.body.authToken, undefined);
+        });
+    }
+
+    it("User ohne gespeicherten Refresh-Token: leerer Token gilt nicht", async () => {
         const s = await setup();
-        s.send({ header: "refresh_request", body: { userId: "u1", token: "geklaut-oder-falsch" } });
-        const res = await s.reply();
-        assert.notEqual(res.statusCode, StatusCodes.SUCCESS);
+        s.User.rows[0].refreshToken = "";
+        s.send({ header: "refresh_request", body: { userId: "u1", token: "" } });
+        assert.equal((await s.reply()).statusCode, StatusCodes.AUTH_TOKEN_INVALID);
     });
 });

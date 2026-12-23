@@ -68,4 +68,22 @@ async function deriveAesKey(sharedSecret, salt = null, info = null) {
     return Buffer.from(derivedKey);
 }
 
-module.exports = { aesGcmDecrypt, aesGcmEncrypt, deriveAesKey };
+// Prüft die Unterschrift des Geräteschlüssels (P-256 im Android-Keystore) und gibt dessen Hash zurück, sonst null.
+// Der Session-Key in der Unterschrift bindet sie an diese Verbindung: mitgeschnitten ist sie wertlos.
+function verifyDeviceKey(body, userId, sessionKey) {
+    try {
+        const der = Buffer.from(body.deviceKey, "base64");
+        const sessionHash = crypto.createHash("sha256").update(sessionKey).digest("base64");
+        const valid = crypto.verify(
+            "sha256",
+            Buffer.from(`hazelnut-device-v1|${userId}|${sessionHash}`),
+            { key: der, format: "der", type: "spki" },
+            Buffer.from(body.deviceSignature, "base64")
+        );
+        return valid ? crypto.createHash("sha256").update(der).digest("base64") : null;
+    } catch {
+        return null; // fehlende oder unlesbare Felder
+    }
+}
+
+module.exports = { aesGcmDecrypt, aesGcmEncrypt, deriveAesKey, verifyDeviceKey };

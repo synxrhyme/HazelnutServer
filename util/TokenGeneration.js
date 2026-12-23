@@ -22,8 +22,10 @@ function generateAuthToken(userId, secretKey) {
   );
 }
 
-function generateRefreshToken() {
-  return crypto.randomBytes(64).toString('hex');
+function isRefreshTokenValid(token, storedToken) {
+  if (typeof token !== "string" || !storedToken) return false;
+  const a = Buffer.from(token), b = Buffer.from(storedToken);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-module.exports = { generateUserID, generateAuthToken, generateRefreshToken };
+module.exports = { generateUserID, generateAuthToken, isRefreshTokenValid };

@@ -3,7 +3,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 
-const { generateUserID, generateAuthToken, generateRefreshToken } = req("util/TokenGeneration.js");
+const { generateUserID, generateAuthToken } = req("util/TokenGeneration.js");
 
 describe("TokenGeneration.generateUserID", () => {
     const fcm = "abcdefghijKLMNOpqrstuvwxyz";
@@ -38,13 +38,5 @@ describe("TokenGeneration.generateAuthToken", () => {
 
     it("ist mit anderem Secret ungültig", () => {
         assert.throws(() => jwt.verify(generateAuthToken("u1", JWT_SECRET), "other"), { name: "JsonWebTokenError" });
-    });
-});
-
-describe("TokenGeneration.generateRefreshToken", () => {
-    it("liefert 64 Zufallsbytes als Hex (128 Zeichen), jedes Mal neu", () => {
-        const a = generateRefreshToken();
-        assert.match(a, /^[0-9a-f]{128}$/);
-        assert.notEqual(a, generateRefreshToken());
     });
 });

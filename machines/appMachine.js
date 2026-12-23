@@ -479,7 +479,7 @@ const appMachine = createMachine(
                         const replyPayload = input.payload;
                         // Befehle ohne fachliche Antwort (received_message) senden nichts
                         if (replyPayload == null) return;
-                        safeLog("Command finished, sending encrypted response:", replyPayload);
+                        safeLog("Command finished, sending encrypted response:", replyPayload.header, replyPayload.statusCode);
 
                         const encryptedReply = await aesGcmEncrypt(
                             input.client.sessionKey,
@@ -530,7 +530,7 @@ const appMachine = createMachine(
     {
         actors: {
             authenticatingMessage: fromPromise(async ({ input }) => {
-                safeLog("authenticating:", input.data);
+                safeLog("authenticating:", input.data?.header);
                 
                 const User = input.userModel;
                 const { header, body, userId, authToken } = input.data;
@@ -596,8 +596,6 @@ const appMachine = createMachine(
                         chatId = latestChat.chatId + 1;
                     }
                 
-                    safeLog(chatId, " -- ", latestChat);
-                
                     await Chat.create({
                         chatId:           chatId,
                         chatName:         input.data.body.chatName,
@@ -609,7 +607,7 @@ const appMachine = createMachine(
                     });
                 
                     const createdChat = await Chat.findOne({ chatId });
-                    safeLog("Created chat: " + createdChat);
+                    safeLog("Created chat:", createdChat.chatId);
                 
                     return {
                         header: "chat_creation_response",
@@ -670,7 +668,6 @@ const appMachine = createMachine(
                     await chat.save();
 
                     await chat.populate({ path: "users",  select: "userId username createdTimestamp lastSeen" });
-                    safeLog(chat);
 
                     const userList = chat.users.map(u => ({
                         userId:          u.userId,
@@ -779,7 +776,7 @@ const appMachine = createMachine(
                         receivedTimestamp: "",
                     })),
                 });
-                safeLog(createdMessage);
+                safeLog("Created message:", createdMessage.messageId);
 
                 const broadcastPayload = {
                     header: "broadcast_message",

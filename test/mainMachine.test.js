@@ -10,13 +10,15 @@ const { handleClientMessage } = req("util/MessageRouter.js");
 const { generateAuthToken } = req("util/TokenGeneration.js");
 const { StatusCodes } = req("schemes/StatusCodes.js");
 const { createModels } = require("./helpers/fakeModel");
-const { FakeClient, fakeWss, encFrame, HandshakeClient, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
+const { FakeClient, fakeWss, encFrame, deviceKey, HandshakeClient, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
 
 beforeEach(resetCaptures);
 
+const device = deviceKey();
+
 async function connect({ identifier = ID } = {}) {
     const models = createModels();
-    await models.User.create({ userId: "u1", username: "alice", fcmToken: "fcm-a" });
+    await models.User.create({ userId: "u1", username: "alice", fcmToken: "fcm-a", deviceKeyHash: device.hash });
     const client = new FakeClient({ sessionKey: undefined });
     const { actor, errors } = startActor(mainMachine, {
         wss: fakeWss([client]), client, jwtSecretKey: JWT_SECRET,
@@ -63,7 +65,7 @@ describe("mainMachine — kompletter Verbindungsablauf", () => {
         const c = await connect();
         await c.handshake();
         await c.deliverEnc({ header: "auth", body: { type: "signup" } });
-        await c.deliverEnc({ header: "auth_request", body: { type: "signup", username: "neu", fcmToken: "fcm-neu-0123456789" } });
+        await c.deliverEnc({ header: "auth_request", body: { type: "signup", username: "neu", fcmToken: "fcm-neu-0123456789", ...deviceKey().proof(c.client.sessionKey) } });
         await until(() => stateOf(c.actor) === '"app"', { label: "app-Phase" });
         await until(() => c.client.sent.length === 3, { label: "registration_response" });
         assert.equal((await c.client.decrypted(2)).statusCode, StatusCodes.SUCCESS);
@@ -90,7 +92,7 @@ describe("mainMachine — kompletter Verbindungsablauf", () => {
         assert.equal(c.Chat.rows.length, 0);
 
         // Client: refresh_request (sendRaw, ohne Credentials)
-        await c.deliverEnc({ header: "refresh_request", body: { userId: "u1", token: "r" } });
+        await c.deliverEnc({ header: "refresh_request", body: { userId: "u1", ...device.proof(c.client.sessionKey, "u1") } });
         await until(() => c.client.sent.length === 5, { label: "refresh_response" });
         const refresh = await c.client.decrypted(4);
         assert.equal(refresh.statusCode, StatusCodes.SUCCESS);

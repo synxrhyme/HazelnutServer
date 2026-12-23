@@ -35,6 +35,23 @@ async function encFrame(sessionKey, obj) {
     return { type: "enc", ...enc };
 }
 
+/** Geräteschlüssel wie im Android-Keystore (P-256, ECDSA mit SHA-256). */
+function deviceKey() {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const der = publicKey.export({ format: "der", type: "spki" });
+    return {
+        hash: crypto.createHash("sha256").update(der).digest("base64"),
+        /** Felder, die der Client an auth_request ("" als userId) und refresh_request hängt. */
+        proof(sessionKey, userId = "") {
+            const sessionHash = crypto.createHash("sha256").update(sessionKey).digest("base64");
+            return {
+                deviceKey: der.toString("base64"),
+                deviceSignature: crypto.sign("sha256", Buffer.from(`hazelnut-device-v1|${userId}|${sessionHash}`), privateKey).toString("base64"),
+            };
+        },
+    };
+}
+
 // ---------- Actor-Helfer ----------
 function startActor(machine, input) {
     const errors = [];
@@ -121,7 +138,7 @@ class HandshakeClient {
 }
 
 module.exports = {
-    FakeClient, fakeWss, encFrame,
+    FakeClient, fakeWss, encFrame, deviceKey,
     startActor, stateOf, statusOf, until, settle,
     HandshakeClient,
 };

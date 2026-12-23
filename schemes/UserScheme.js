@@ -4,7 +4,8 @@ const UserScheme = new mongoose.Schema({
     userId:           String,
     username:         String,
     fcmToken:         String,
-    refreshToken:     String,
+    deviceKeyHash:    String, // SHA-256 des Geräteschlüssels, siehe verifyDeviceKey
+    refreshToken:     String, // nur alte Konten, bis die App ihren Geräteschlüssel hinterlegt hat
     createdTimestamp: String,
 
     online:           { type: Boolean, default: false },

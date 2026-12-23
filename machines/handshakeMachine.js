@@ -4,6 +4,15 @@ const crypto = require("node:crypto");
 const { deriveAesKey, aesGcmEncrypt } = require("../util/CryptUtils");
 const { StatusCodes } = require("../schemes/StatusCodes");
 
+// Fester Server-Schlüssel, in der App hinterlegt (serverPublicKey in websocket_handshake.dart).
+// Fehlt er in der .env, startet der Server absichtlich nicht.
+const serverPrivateKey = crypto.createPrivateKey({
+    key: Buffer.from(process.env.ED25519_PRIVATE_KEY ?? "", "base64"),
+    format: "der",
+    type: "pkcs8"
+});
+const serverPublicKeyRaw = crypto.createPublicKey(serverPrivateKey).export({ format: "der", type: "spki" }).subarray(-32);
+
 const handshakeMachine = createMachine(
     {
         id: 'handshake',
@@ -23,7 +32,6 @@ const handshakeMachine = createMachine(
 
             mlkemPublicKeyBytes: null,
             mldsaKeypair: null,
-            ed25519Keypair: null,
 
             ciphertext: null,
             sharedSecret: null,
@@ -36,8 +44,6 @@ const handshakeMachine = createMachine(
             mldsaPublicKeyRaw: null,
             mldsaSignature: null,
             
-            ed25519DerKey: null,
-            ed25519PublicKeyRaw: null,
             ed25519Signature: null,
 
             replyPayload: null,
@@ -147,10 +153,6 @@ const handshakeMachine = createMachine(
                         mldsaKeypair: ({ context }) => {
                             const mldsaKeypair = context.signer.generateKeyPair();
                             return mldsaKeypair;
-                        },
-                        ed25519Keypair: ({ context }) => {
-                            const ed25519Keypair = crypto.generateKeyPairSync("ed25519");
-                            return ed25519Keypair;
                         }
                     })                    
                 ],
@@ -215,16 +217,10 @@ const handshakeMachine = createMachine(
                         const ed25519Signature = crypto.sign(
                             null,
                             messageToSign,
-                            context.ed25519Keypair.privateKey
+                            serverPrivateKey
                         );
 
-                        const ed25519DerKey = context.ed25519Keypair.publicKey.export({
-                            format: 'der',
-                            type: 'spki'
-                        });
-
                         const mldsaPublicKeyRaw   = context.mldsaKeypair.publicKey;
-                        const ed25519PublicKeyRaw = ed25519DerKey.slice(-32);
 
                         return {
                             ...context,
@@ -232,9 +228,7 @@ const handshakeMachine = createMachine(
                             messageToSign,
                             mldsaSignature,
                             ed25519Signature,
-                            ed25519DerKey,
-                            mldsaPublicKeyRaw,
-                            ed25519PublicKeyRaw
+                            mldsaPublicKeyRaw
                         };
                     })
                 ],
@@ -254,7 +248,7 @@ const handshakeMachine = createMachine(
                                     ciphertext:        Buffer.from(context.ciphertext).toString("base64"),
                                     mldsaPublicKeyRaw: Buffer.from(context.mldsaKeypair.publicKey).toString("base64"),
                                     mldsaSignature:    Buffer.from(context.mldsaSignature).toString("base64"),
-                                    ed25519PublicKey:  context.ed25519PublicKeyRaw.toString("base64"),
+                                    ed25519PublicKey:  serverPublicKeyRaw.toString("base64"),
                                     ed25519Signature:  context.ed25519Signature.toString("base64"),
                                     timestamp:         context.timestamp
                                 }

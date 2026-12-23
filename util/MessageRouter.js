@@ -21,14 +21,22 @@ async function handleClientMessage(client, service, msg) {
             break;
         case "enc": {
             const dec = await aesGcmDecrypt(client.sessionKey, parsedMsg.iv, parsedMsg.data, parsedMsg.tag);
+
+            // Jeder echte Frame hat einen eigenen IV: ein bekannter IV ist ein erneut eingespieltes Paket.
+            // Über Verbindungen hinweg schützt der jeweils neue Session-Key.
+            const iv = Buffer.from(parsedMsg.iv, "base64").toString("base64"); // gleiche Bytes, andere Schreibweise
+            client.seenIvs ??= new Set();
+            if (client.seenIvs.has(iv)) throw new Error("Frame wiederholt");
+            client.seenIvs.add(iv);
+
             const decParsed = JSON.parse(dec);
 
-            safeLog("Received encrypted message from client:", dec);
+            safeLog("Received encrypted message from client:", decParsed?.header); // nie den Inhalt: Texte, Passwörter, Tokens
             service.send({ type: "WS_MESSAGE_ENCRYPTED", parsed: decParsed });
             break;
         }
         default:
-            console.warn("Unknown message type:",        parsedMsg);
+            console.warn("Unknown message type:",        parsedMsg.type);
     }
 }
 
@@ -36,7 +44,8 @@ async function handleClientMessage(client, service, msg) {
 // beenden: ohne die Handler hier beendet jeder davon den ganzen Prozess.
 function attachClient(client, service) {
     const drop = (err) => {
-        safeLog("Connection error, closing:", err?.message);
+        // Die Meldung von JSON.parse zitiert den entschlüsselten Inhalt
+        safeLog("Connection error, closing:", err instanceof SyntaxError ? "ungültiges JSON" : err?.message);
         client.close();
     };
 

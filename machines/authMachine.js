@@ -1,9 +1,9 @@
 const jwt = require("jsonwebtoken");
 const { createMachine, assign, fromPromise } = require("xstate");
-const { aesGcmEncrypt } = require("../util/CryptUtils");
+const { aesGcmEncrypt, verifyDeviceKey } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
 const { StatusCodes } = require("../schemes/StatusCodes");
-const { generateAuthToken, generateUserID, generateRefreshToken } = require("../util/TokenGeneration");
+const { generateAuthToken, generateUserID, isRefreshTokenValid } = require("../util/TokenGeneration");
 
 async function sendEncrypted(client, payload) {
     const enc = await aesGcmEncrypt(client.sessionKey, JSON.stringify(payload));
@@ -12,7 +12,7 @@ async function sendEncrypted(client, payload) {
 
 const isSuccess = ({ event }) => event.output?.statusCode === StatusCodes.SUCCESS;
 const sendOutput = ({ event, context }) => {
-    safeLog("Auth response:", event.output);
+    safeLog("Auth response:", event.output?.header, event.output?.statusCode);
     sendEncrypted(context.client, event.output)
         .catch((err) => console.error("Auth-Antwort konnte nicht gesendet werden:", err));
 };
@@ -87,6 +87,7 @@ const authMachine = createMachine(
                     id: "signup",
                     src: "signup",
                     input: ({ context }) => ({
+                        client:       context.client,
                         signupData:   context.signupData,
                         jwtSecretKey: context.jwtSecretKey,
                         userModel:    context.userModel,
@@ -124,7 +125,6 @@ const authMachine = createMachine(
                 invoke: {
                     id: "tokenRefresh",
                     src: fromPromise(async ({ input }) => {
-                        // -- REFRESH TOKEN KÖNNTE GEKLAUT SEIN - TODO (body.token wird nicht geprüft)
                         const User = input.userModel;
 
                         const userId = input.tokenRefreshData?.userId;
@@ -140,6 +140,26 @@ const authMachine = createMachine(
                             };
                         }
 
+                        const deviceKeyHash = verifyDeviceKey(input.tokenRefreshData, userId, input.client.sessionKey);
+                        // Altes Konto ohne Geräteschlüssel: das Refresh-Token gilt noch, bis die App ihren Schlüssel mitschickt
+                        const allowed = user.deviceKeyHash
+                            ? deviceKeyHash === user.deviceKeyHash
+                            : isRefreshTokenValid(input.tokenRefreshData.token, user.refreshToken);
+
+                        if (allowed && !user.deviceKeyHash && deviceKeyHash) {
+                            user.deviceKeyHash = deviceKeyHash;
+                            user.refreshToken = undefined;
+                            await user.save();
+                        }
+
+                        if (!allowed) {
+                            return {
+                                header: "refresh_response",
+                                statusCode: StatusCodes.AUTH_TOKEN_INVALID,
+                                body: { timestamp: now }
+                            };
+                        }
+
                         return {
                             header: "refresh_response",
                             statusCode: StatusCodes.SUCCESS,
@@ -150,6 +170,7 @@ const authMachine = createMachine(
                         };
                     }),
                     input: ({ context }) => ({
+                        client:           context.client,
                         tokenRefreshData: context.tokenRefreshData,
                         jwtSecretKey:     context.jwtSecretKey,
                         userModel:        context.userModel,
@@ -204,6 +225,14 @@ const authMachine = createMachine(
                         }
                     }
 
+                    const deviceKeyHash = verifyDeviceKey(input.signupData, "", input.client.sessionKey);
+                    if (!deviceKeyHash) {
+                        return {
+                            header: "registration_response",
+                            statusCode: StatusCodes.UNKNOWN_ERROR,
+                        }
+                    }
+
                     const findUsername = await User.findOne({ username: input.signupData.username });
 
                     if (findUsername !== null) {
@@ -229,12 +258,12 @@ const authMachine = createMachine(
                         userId:           userId,
                         username:         input.signupData.username,
                         fcmToken:         input.signupData.fcmToken,
-                        refreshToken:     generateRefreshToken(),
+                        deviceKeyHash,
                         createdTimestamp: now,
                     });
 
                     const createdUser = await User.findOne({ userId });
-                    safeLog("Created user: " + createdUser);
+                    safeLog("Created user:", createdUser.userId);
 
                     return {
                         header: "registration_response",
@@ -244,7 +273,6 @@ const authMachine = createMachine(
                             username:          createdUser.username,
                             fcmToken:          createdUser.fcmToken,
                             authToken:         generateAuthToken(createdUser.userId, input.jwtSecretKey),
-                            refreshToken:      createdUser.refreshToken,
                             createdTimestamp:  createdUser.createdTimestamp,
                         }
                     }

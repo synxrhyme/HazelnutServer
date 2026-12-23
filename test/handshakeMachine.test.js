@@ -158,25 +158,43 @@ describe("handshakeMachine — Ablehnungen (Socket wird geschlossen)", () => {
     });
 });
 
-describe("handshakeMachine — bekannte Schwächen", () => {
-    it("Timestamp im key_exchange wird auf Aktualität geprüft (Replay-Schutz)", { todo: "Timestamp wird nur signiert, nicht geprüft" }, async () => {
-        const ctx = await begin({ timestamp: Date.now() - 24 * 60 * 60 * 1000 });
-        await until(() => finished(ctx.actor) || ctx.client.sent.length > 0, { label: "Reaktion" });
-        ctx.actor.stop();
-        assert.equal(ctx.client.sent.length, 0);
+describe("handshakeMachine — fester Server-Schlüssel und Wiederholung", () => {
+    it("Server-Ed25519-Key gehört zum Schlüssel aus der .env (pinnbar)", async () => {
+        const expected = crypto.createPublicKey(crypto.createPrivateKey({
+            key: Buffer.from(process.env.ED25519_PRIVATE_KEY, "base64"), format: "der", type: "pkcs8",
+        })).export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
+        for (let i = 0; i < 2; i++) {
+            const { client, actor } = await begin();
+            await until(() => client.sent.length === 1, { label: "response" });
+            actor.stop();
+            assert.equal(JSON.parse(client.sent[0]).body.ed25519PublicKey, expected);
+        }
     });
 
+    // Darum braucht der Timestamp keine Prüfung (die nur Geräte mit falscher Uhr aussperren würde).
+    it("mitgeschnittener Handshake lässt sich nicht erneut abspielen", async () => {
+        const first = await begin();
+        await until(() => first.client.sent.length === 1, { label: "response" });
+        const { message } = await first.sim.confirm(first.client.sent[0]);
+        first.actor.send({ type: "WS_MESSAGE_CONFIRM", parsed: message });
+        await until(() => finished(first.actor), { label: "Ende" });
+        assert.equal(statusOf(first.actor), "done");
+
+        const client = new FakeClient({ sessionKey: undefined });
+        const { actor } = startActor(handshakeMachine, { client, initialMessage: first.sim.keyExchange({ identifier: ID }), identifier: ID });
+        await until(() => client.sent.length === 1, { label: "response" });
+        actor.send({ type: "WS_MESSAGE_CONFIRM", parsed: message });
+        await until(() => finished(actor), { label: "Abbruch" });
+        assert.equal(statusOf(actor), "error");
+        assert.equal(client.closed, true);
+    });
+});
+
+describe("handshakeMachine — bekannte Schwächen", () => {
     it("bei Ablehnung bekommt der Client eine Fehlerantwort statt nur Close", { todo: "Server schließt ohne Begründung" }, async () => {
         const ctx = await begin({ identifier: "falsch" });
         await until(() => finished(ctx.actor), { label: "Ende" });
         assert.equal(ctx.client.sent.length, 1);
     });
 
-    it("Server-Ed25519-Key ist über Handshakes hinweg stabil (pinnbar)", { todo: "pro Handshake neu generiert → kein MITM-Schutz ohne TLS" }, async () => {
-        const a = await begin();
-        const b = await begin();
-        await until(() => a.client.sent.length === 1 && b.client.sent.length === 1, { label: "responses" });
-        a.actor.stop(); b.actor.stop();
-        assert.equal(JSON.parse(a.client.sent[0]).body.ed25519PublicKey, JSON.parse(b.client.sent[0]).body.ed25519PublicKey);
-    });
 });

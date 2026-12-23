@@ -1,4 +1,4 @@
-const { req, JWT_SECRET, ID, pushes, resetCaptures } = require("./helpers/setup");
+const { req, JWT_SECRET, ID, pushes, logged, resetCaptures } = require("./helpers/setup");
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
@@ -89,6 +89,22 @@ describe("appMachine — create_chat", () => {
         await s.reply();
         assert.deepEqual(s.Chat.rows[0].users, [s.alice._id]);
     });
+});
+
+it("appMachine — Konsole zeigt keine Texte, Chat-Passwörter, Hashes oder Tokens", async () => {
+    const s = await setup();
+    s.send("create_chat", { chatName: "neu", chatAuth: "PW-GEHEIM" });
+    await s.reply(1);
+    s.send("join_chat", { chatName: "neu", chatAuth: "PW-GEHEIM" }, { userId: "u-c" });
+    await s.reply(2);
+    s.send("new_message", msgBody({ text: "TEXT-GEHEIM" }));
+    await s.reply(3);
+    s.send("sync_messages", {});
+    await s.reply(4);
+    assert.match(logged(), /message_response/);
+    for (const secret of ["PW-GEHEIM", "TEXT-GEHEIM", "$2", "fcm-", ...Object.values(s.tokens)]) {
+        assert.ok(!logged().includes(secret), secret);
+    }
 });
 
 describe("appMachine — join_chat", () => {

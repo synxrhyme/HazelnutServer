@@ -4,11 +4,14 @@
 // - ersetzt firebase-admin (kein echter FCM-Versand)
 const Module = require("node:module");
 const path   = require("node:path");
+const { inspect } = require("node:util");
 
 const ROOT = path.join(__dirname, "..", "..");
 
 process.env.JWT_SECRET = "test-jwt-secret";
 process.env.ID         = "test-identifier";
+process.env.ED25519_PRIVATE_KEY = require("node:crypto").generateKeyPairSync("ed25519").privateKey
+    .export({ format: "der", type: "pkcs8" }).toString("base64");
 
 function stubModule(resolvedPath, exports) {
     const m = new Module(resolvedPath);
@@ -48,6 +51,9 @@ const consoleOutput = { error: [], warn: [] };
 console.error = (...args) => consoleOutput.error.push(args);
 console.warn  = (...args) => consoleOutput.warn.push(args);
 
+/** Alles, was seit resetCaptures() in der Konsole gelandet wäre, als Text. */
+const logged = () => inspect([logs, consoleOutput], { depth: null, maxStringLength: null, maxArrayLength: null });
+
 function resetCaptures() {
     logs.length = 0;
     pushes.sent.length = 0;
@@ -63,6 +69,7 @@ module.exports = {
     logs,
     pushes,
     consoleOutput,
+    logged,
     resetCaptures,
     req: (rel) => require(path.join(ROOT, rel)),
 };
