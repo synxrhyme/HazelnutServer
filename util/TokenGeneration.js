@@ -1,16 +1,8 @@
 const jwt    = require("jsonwebtoken");
+const { randomUUID } = require("crypto");
 
-function getRandomInt(max) {
-    return Math.floor(Math.random() * max);
-}
-
-function generateUserID(_fcmToken) {
-    const number1 = getRandomInt(99);
-    const number2 = getRandomInt(999);
-
-    const fcmToken = _fcmToken.toString();
-
-    return number1.toString() + fcmToken.substring(10, 15) + number2.toString();
+function generateUserID() {
+    return randomUUID();
 }
 
 function generateAuthToken(userId, secretKey) {

@@ -205,9 +205,10 @@ const authMachine = createMachine(
                     safeLog("Processing signup...");
                     const User = input.userModel;
 
-                    // userId wird aus dem FCM-Token abgeleitet und ein Token = ein Account: leeres Token würde mit dem ersten tokenlosen User kollidieren
-                    const fcmToken = input.signupData?.fcmToken;
-                    if (typeof fcmToken !== "string" || fcmToken.trim() === "") {
+                    // Ohne Einwilligung wird kein FCM-Token gespeichert, auch wenn eines mitkommt. Alte Clients kennen die Flag nicht und schicken immer eines.
+                    const wantsPush = input.signupData?.notifications !== false;
+                    const fcmToken = wantsPush ? input.signupData?.fcmToken : null;
+                    if (wantsPush && (typeof fcmToken !== "string" || fcmToken.trim() === "")) {
                         return {
                             header: "registration_response",
                             statusCode: StatusCodes.FCM_TOKEN_MISSING,
@@ -231,7 +232,7 @@ const authMachine = createMachine(
                         }
                     }
 
-                    const findFcmToken = await User.findOne({ fcmToken: input.signupData.fcmToken });
+                    const findFcmToken = wantsPush ? await User.findOne({ fcmToken }) : null;
 
                     if (findFcmToken !== null) {
                         return {
@@ -241,12 +242,12 @@ const authMachine = createMachine(
                     }
 
                     const now = new Date().toISOString();
-                    const userId = generateUserID(input.signupData.fcmToken);
+                    const userId = generateUserID();
 
                     await User.create({
                         userId:           userId,
                         username:         input.signupData.username,
-                        fcmToken:         input.signupData.fcmToken,
+                        fcmToken,
                         deviceKeyHash,
                         createdTimestamp: now,
                     });

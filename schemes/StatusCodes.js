@@ -42,6 +42,7 @@ const ResponseHeaders = Object.freeze({
     sync_messages:    "sync_messages_response",
     fetch_history:    "fetch_history_response",
     delete_account:   "delete_account_response",
+    set_push:         "set_push_response",
 });
 
 module.exports = { StatusCodes, ResponseHeaders };

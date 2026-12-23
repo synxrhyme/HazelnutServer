@@ -200,6 +200,10 @@ const appMachine = createMachine(
                                 guard: ({ context }) => context.currentMessage?.header === "delete_account",
                                 target: "#app.deletingAccount"
                             },
+                            {
+                                guard: ({ context }) => context.currentMessage?.header === "set_push",
+                                target: "#app.settingPush"
+                            },
                             { target: "#app.error.unknownRequest" }
                         ]
                     },
@@ -444,6 +448,24 @@ const appMachine = createMachine(
                 }
             },
 
+            settingPush: {
+                invoke: {
+                    id: "settingPush",
+                    src: "setPush",
+                    input: ({ context }) => ({
+                        data:      context.currentMessage,
+                        userModel: context.userModel,
+                    }),
+                    onDone: {
+                        target: "sendingResponse",
+                        actions: assign({
+                            pendingPayload: ({ event }) => event.output
+                        })
+                    },
+                    onError: { target: "error.settingPush" }
+                }
+            },
+
             sendingTokenExpired: {
                 invoke: {
                     src: fromPromise(async ({ input }) => {
@@ -516,6 +538,7 @@ const appMachine = createMachine(
                     syncingMessages:         {},
                     fetchingHistory:         {},
                     deletingAccount:         {},
+                    settingPush:             {},
                     sendingResponseError:    {},
                 },
                 entry: ({ context, self }) => {
@@ -796,7 +819,7 @@ const appMachine = createMachine(
                 for (var index in createdMessage.receivers) {
                     let receiver = createdMessage.receivers[index];
                     let _user = await User.findOne({ userId: receiver.userId });
-                    if (!_user) continue;
+                    if (!_user?.fcmToken) continue;
                 
                     sendPushNotification(
                         _user.fcmToken,
@@ -938,6 +961,19 @@ const appMachine = createMachine(
                 if (user == null) return { header: "delete_account_response", statusCode: StatusCodes.AUTH_USER_NOT_FOUND };
                 await deleteUserData(input.userModel, input.chatModel, input.messageModel, user);
                 return { header: "delete_account_response", statusCode: StatusCodes.SUCCESS };
+            }),
+
+            // Einwilligung in Push erteilen (fcmToken) oder widerrufen (null)
+            setPush: fromPromise(async ({ input }) => {
+                const User = input.userModel;
+                const token = input.data.body?.fcmToken ?? null;
+                if (token !== null && (typeof token !== "string" || token.trim() === "")) {
+                    return { header: "set_push_response", statusCode: StatusCodes.FCM_TOKEN_MISSING };
+                }
+                // Ein Token gehört zu einem Gerät: ein altes Konto darauf bekommt keine Pushes mehr
+                if (token !== null) await User.updateMany({ fcmToken: token }, { $set: { fcmToken: null } });
+                await User.updateOne({ userId: input.data.userId }, { $set: { fcmToken: token } });
+                return { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: token } };
             }),
 
             fetchHistory: fromPromise(async ({ input }) => {

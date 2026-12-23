@@ -6,22 +6,10 @@ const jwt = require("jsonwebtoken");
 const { generateUserID, generateAuthToken } = req("util/TokenGeneration.js");
 
 describe("TokenGeneration.generateUserID", () => {
-    const fcm = "abcdefghijKLMNOpqrstuvwxyz";
-
-    it("besteht aus <0-98><fcmToken[10..15)><0-998>", () => {
-        for (let i = 0; i < 50; i++) {
-            const id = generateUserID(fcm);
-            assert.match(id, /^\d{1,2}KLMNO\d{1,3}$/);
-        }
-    });
-
-    it("akzeptiert nicht-String-Tokens (toString)", () => {
-        assert.match(generateUserID(12345678901234567890n), /^\d+$/);
-    });
-
-    it("ist eindeutig genug für parallele Signups", { todo: "nur ~99*999 Varianten pro FCM-Präfix, keine Kollisionsprüfung beim Signup" }, () => {
-        const ids = new Set(Array.from({ length: 2000 }, () => generateUserID(fcm)));
+    it("ist eindeutig und enthält nichts vom FCM-Token", () => {
+        const ids = new Set(Array.from({ length: 2000 }, () => generateUserID("abcdefghijKLMNOpqrstuvwxyz")));
         assert.equal(ids.size, 2000);
+        assert.ok([...ids].every((id) => !id.includes("KLMNO")));
     });
 });
 

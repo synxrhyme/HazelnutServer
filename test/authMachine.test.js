@@ -90,6 +90,17 @@ describe("authMachine — Signup (zweistufig)", () => {
         });
     }
 
+    it("notifications: false → Konto ohne FCM-Token, auch mehrfach und wenn eins mitkommt", async () => {
+        const s = await setup({ withUser: false });
+        await s.User.create({ userId: "u0", username: "ohne", fcmToken: null });
+        s.send({ header: "auth", body: { type: "signup" } });
+        s.send({ header: "auth_request", body: { type: "signup", username: "neu", notifications: false, fcmToken: "fcm-neu-0123456789", ...deviceKey().proof(s.client.sessionKey) } });
+        const res = await s.reply();
+        assert.equal(res.statusCode, StatusCodes.SUCCESS);
+        assert.equal(res.body.fcmToken, null);
+        assert.equal(s.User.rows.find((u) => u.username === "neu").fcmToken, null);
+    });
+
     it("nach fehlgeschlagenem Signup bleibt die Verbindung offen und nimmt einen neuen Namen an", async () => {
         const s = await setup();
         signup(s, "alice", "neu-0123456789");

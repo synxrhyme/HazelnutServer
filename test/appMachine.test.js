@@ -677,3 +677,34 @@ describe("appMachine — delete_account", () => {
         assert.ok(await s.User.findOne({ userId: "u-a" }));
     });
 });
+
+describe("appMachine — set_push", () => {
+    it("null widerruft: Token weg, neue Nachrichten lösen keinen Push aus", async () => {
+        const s = await setup();
+        s.send("set_push", { fcmToken: null }, { userId: "u-b" });
+        assert.deepEqual(await s.reply(1), { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: null } });
+        assert.equal((await s.User.findOne({ userId: "u-b" })).fcmToken, null);
+
+        s.send("new_message", msgBody());
+        await s.reply(2);
+        await settle();
+        assert.equal(pushes.sent.length, 0);
+    });
+
+    it("Token schaltet ein und wird einem alten Konto auf dem Gerät weggenommen", async () => {
+        const s = await setup();
+        s.send("set_push", { fcmToken: "fcm-b" });
+        assert.equal((await s.reply()).body.fcmToken, "fcm-b");
+        assert.equal((await s.User.findOne({ userId: "u-a" })).fcmToken, "fcm-b");
+        assert.equal((await s.User.findOne({ userId: "u-b" })).fcmToken, null);
+    });
+
+    it("ungültiges Token ändert nichts", async () => {
+        const s = await setup();
+        for (const [i, bad] of ["", " ", 5, { $ne: null }].entries()) {
+            s.send("set_push", { fcmToken: bad });
+            assert.equal((await s.reply(i + 1)).statusCode, StatusCodes.FCM_TOKEN_MISSING);
+        }
+        assert.equal((await s.User.findOne({ userId: "u-a" })).fcmToken, "fcm-a");
+    });
+});

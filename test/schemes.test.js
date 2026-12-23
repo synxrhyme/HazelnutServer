@@ -55,6 +55,7 @@ describe("StatusCodes (Wire-Vertrag mit status_codes.dart)", () => {
             sync_messages: "sync_messages_response",
             fetch_history: "fetch_history_response",
             delete_account: "delete_account_response",
+            set_push: "set_push_response",
         });
     });
 });
