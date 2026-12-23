@@ -94,4 +94,4 @@ Ohne den Ordner `public/` schlagen die Tests der Website fehl, die übrigen lauf
 
 ## Lizenz
 
-MIT
+[MIT](LICENSE)
