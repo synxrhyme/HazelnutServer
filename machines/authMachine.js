@@ -3,7 +3,7 @@ const { createMachine, assign, fromPromise } = require("xstate");
 const { aesGcmEncrypt, verifyDeviceKey } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
 const { StatusCodes } = require("../schemes/StatusCodes");
-const { generateAuthToken, generateUserID, isRefreshTokenValid } = require("../util/TokenGeneration");
+const { generateAuthToken, generateUserID } = require("../util/TokenGeneration");
 
 async function sendEncrypted(client, payload) {
     const enc = await aesGcmEncrypt(client.sessionKey, JSON.stringify(payload));
@@ -141,18 +141,7 @@ const authMachine = createMachine(
                         }
 
                         const deviceKeyHash = verifyDeviceKey(input.tokenRefreshData, userId, input.client.sessionKey);
-                        // Altes Konto ohne Geräteschlüssel: das Refresh-Token gilt noch, bis die App ihren Schlüssel mitschickt
-                        const allowed = user.deviceKeyHash
-                            ? deviceKeyHash === user.deviceKeyHash
-                            : isRefreshTokenValid(input.tokenRefreshData.token, user.refreshToken);
-
-                        if (allowed && !user.deviceKeyHash && deviceKeyHash) {
-                            user.deviceKeyHash = deviceKeyHash;
-                            user.refreshToken = undefined;
-                            await user.save();
-                        }
-
-                        if (!allowed) {
+                        if (!deviceKeyHash || deviceKeyHash !== user.deviceKeyHash) {
                             return {
                                 header: "refresh_response",
                                 statusCode: StatusCodes.AUTH_TOKEN_INVALID,

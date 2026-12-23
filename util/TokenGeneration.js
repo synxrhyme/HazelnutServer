@@ -1,4 +1,3 @@
-const crypto = require("crypto");
 const jwt    = require("jsonwebtoken");
 
 function getRandomInt(max) {
@@ -22,10 +21,4 @@ function generateAuthToken(userId, secretKey) {
   );
 }
 
-function isRefreshTokenValid(token, storedToken) {
-  if (typeof token !== "string" || !storedToken) return false;
-  const a = Buffer.from(token), b = Buffer.from(storedToken);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-module.exports = { generateUserID, generateAuthToken, isRefreshTokenValid };
+module.exports = { generateUserID, generateAuthToken };
