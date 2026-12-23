@@ -3,6 +3,7 @@ const { createMachine, assign, fromPromise } = require("xstate");
 const { aesGcmEncrypt, verifyDeviceKey } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
 const { StatusCodes } = require("../schemes/StatusCodes");
+const { validPushKey } = require("../util/OtherUtil");
 const { generateAuthToken, generateUserID } = require("../util/TokenGeneration");
 
 async function sendEncrypted(client, payload) {
@@ -248,6 +249,7 @@ const authMachine = createMachine(
                         userId:           userId,
                         username:         input.signupData.username,
                         fcmToken,
+                        pushKey: wantsPush ? validPushKey(input.signupData.pushKey) : null,
                         deviceKeyHash,
                         createdTimestamp: now,
                     });
@@ -262,6 +264,7 @@ const authMachine = createMachine(
                             userId:            createdUser.userId,
                             username:          createdUser.username,
                             fcmToken:          createdUser.fcmToken,
+                            pushKeySaved:      createdUser.pushKey != null,
                             authToken:         generateAuthToken(createdUser.userId, input.jwtSecretKey),
                             createdTimestamp:  createdUser.createdTimestamp,
                         }

@@ -50,7 +50,7 @@ describe("authMachine — Signup (zweistufig)", () => {
         assert.equal(res.header, "registration_response");
         assert.equal(res.statusCode, StatusCodes.SUCCESS);
         assert.equal(res.status, undefined, "kein altes String-Feld mehr");
-        assert.deepEqual(Object.keys(res.body).sort(), ["authToken", "createdTimestamp", "fcmToken", "userId", "username"]);
+        assert.deepEqual(Object.keys(res.body).sort(), ["authToken", "createdTimestamp", "fcmToken", "pushKeySaved", "userId", "username"]);
         assert.equal(res.body.username, "bob");
         assert.equal(jwt.verify(res.body.authToken, JWT_SECRET).userId, res.body.userId);
 

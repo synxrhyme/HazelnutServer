@@ -7,6 +7,7 @@ const bcrypt = require("bcryptjs");
 const { appMachine } = req("machines/appMachine.js");
 const { StatusCodes } = req("schemes/StatusCodes.js");
 const { generateAuthToken } = req("util/TokenGeneration.js");
+const { aesGcmDecrypt } = req("util/CryptUtils.js");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, fakeWss, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
 
@@ -682,7 +683,7 @@ describe("appMachine — set_push", () => {
     it("null widerruft: Token weg, neue Nachrichten lösen keinen Push aus", async () => {
         const s = await setup();
         s.send("set_push", { fcmToken: null }, { userId: "u-b" });
-        assert.deepEqual(await s.reply(1), { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: null } });
+        assert.deepEqual(await s.reply(1), { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: null, pushKeySaved: false } });
         assert.equal((await s.User.findOne({ userId: "u-b" })).fcmToken, null);
 
         s.send("new_message", msgBody());
@@ -697,6 +698,21 @@ describe("appMachine — set_push", () => {
         assert.equal((await s.reply()).body.fcmToken, "fcm-b");
         assert.equal((await s.User.findOne({ userId: "u-a" })).fcmToken, "fcm-b");
         assert.equal((await s.User.findOne({ userId: "u-b" })).fcmToken, null);
+    });
+
+    it("mit pushKey kommen neue Nachrichten verschlüsselt an, ein ungültiger wird nicht gespeichert", async () => {
+        const s = await setup();
+        const key = Buffer.alloc(32, 7);
+        s.send("set_push", { fcmToken: "fcm-b", pushKey: "kaputt" }, { userId: "u-b" });
+        assert.equal((await s.reply(1)).body.pushKeySaved, false);
+        assert.equal((await s.User.findOne({ userId: "u-b" })).pushKey, null);
+        s.send("set_push", { fcmToken: "fcm-b", pushKey: key.toString("base64") }, { userId: "u-b" });
+        assert.equal((await s.reply(2)).body.pushKeySaved, true);
+
+        s.send("new_message", msgBody());
+        await until(() => pushes.sent.length === 1, { label: "Push an bob" });
+        const { iv, data, tag } = pushes.sent[0].data;
+        assert.deepEqual(JSON.parse(await aesGcmDecrypt(key, iv, data, tag)), { ...msgBody(), chatName: "team" });
     });
 
     it("ungültiges Token ändert nichts", async () => {

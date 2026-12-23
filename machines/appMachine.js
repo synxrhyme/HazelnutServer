@@ -1,7 +1,7 @@
 const { uuidv7 } = require("uuidv7");
 const bcrypt = require("bcryptjs");
 const { createMachine, fromPromise, assign } = require("xstate");
-const { sendPushNotification, auth, broadcast, deleteUserData } = require("../util/OtherUtil");
+const { sendPushNotification, validPushKey, auth, broadcast, deleteUserData } = require("../util/OtherUtil");
 const { aesGcmEncrypt } = require("../util/CryptUtils");
 const { safeLog } = require("../util/ServerControl");
 const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
@@ -821,11 +821,7 @@ const appMachine = createMachine(
                     let _user = await User.findOne({ userId: receiver.userId });
                     if (!_user?.fcmToken) continue;
                 
-                    sendPushNotification(
-                        _user.fcmToken,
-                        chat,
-                        createdMessage.sentTimestamp
-                    );
+                    sendPushNotification(_user, chat, cleanMessage(createdMessage));
                 }
                 
                 if (messageId == input.data.body.messageId) return {
@@ -971,9 +967,10 @@ const appMachine = createMachine(
                     return { header: "set_push_response", statusCode: StatusCodes.FCM_TOKEN_MISSING };
                 }
                 // Ein Token gehört zu einem Gerät: ein altes Konto darauf bekommt keine Pushes mehr
-                if (token !== null) await User.updateMany({ fcmToken: token }, { $set: { fcmToken: null } });
-                await User.updateOne({ userId: input.data.userId }, { $set: { fcmToken: token } });
-                return { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: token } };
+                if (token !== null) await User.updateMany({ fcmToken: token }, { $set: { fcmToken: null, pushKey: null } });
+                const pushKey = token === null ? null : validPushKey(input.data.body.pushKey);
+                await User.updateOne({ userId: input.data.userId }, { $set: { fcmToken: token, pushKey } });
+                return { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: token, pushKeySaved: pushKey !== null } };
             }),
 
             fetchHistory: fromPromise(async ({ input }) => {

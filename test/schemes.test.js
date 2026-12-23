@@ -71,7 +71,7 @@ describe("UserScheme", () => {
     it("hat die erwarteten Felder", () => {
         assert.deepEqual(
             Object.keys(UserScheme.paths).filter((p) => !p.startsWith("_")).sort(),
-            ["createdTimestamp", "deviceKeyHash", "fcmToken", "lastSeen", "online", "userId", "username"],
+            ["createdTimestamp", "deviceKeyHash", "fcmToken", "lastSeen", "online", "pushKey", "userId", "username"],
         );
     });
 });

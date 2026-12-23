@@ -33,33 +33,53 @@ function isEmptyObject(obj) {
     return true;
 }
 
-async function sendPushNotification(fcmToken, chat, sentTimestamp) {
-    const message = {
-        token: fcmToken,
-        data: {
-            type: "new_message",
-            chatName: chat.chatName.toString(),
-            chatId: chat.chatId.toString(),
-            sentTimestamp: sentTimestamp,
-        },
-        android: {
-            priority: "HIGH",
-        },
-        apns: {
-            headers: {
-                "apns-priority": "10"
-            },
-            payload: {
-                aps: {
-                    sound: "default"
-                }
-            }
-        }
+// FCM erlaubt 4096 Bytes Daten; verschlüsselt und als base64 wird der Inhalt um ein Drittel länger
+const MAX_PUSH_CONTENT_BYTES = 2800;
+const PUSH_PREVIEW_CHARS = 200;
+
+const validPushKey = (key) =>
+    typeof key === "string" && Buffer.from(key, "base64").length === 32 ? key : null;
+
+// Google sieht vom Inhalt nur den Geheimtext. Der Server verschlüsselt, bis das mit Ende-zu-Ende der Absender tut.
+async function pushData(user, chat, message) {
+    // Alte Apps haben keinen Schlüssel und kennen nur dieses Format
+    if (!user.pushKey) return {
+        type: "new_message",
+        chatName: chat.chatName.toString(),
+        chatId: chat.chatId.toString(),
+        sentTimestamp: message.sentTimestamp,
     };
 
+    let content = JSON.stringify({ ...message, chatName: chat.chatName });
+    if (Buffer.byteLength(content) > MAX_PUSH_CONTENT_BYTES) {
+        // Nur Vorschau: truncated sagt der App, dass sie den Text nicht speichern darf
+        const text = Array.from(message.text).slice(0, PUSH_PREVIEW_CHARS).join("") + "…";
+        content = JSON.stringify({ ...message, text, chatName: chat.chatName, truncated: true });
+    }
+    return { type: "new_message", ...await aesGcmEncrypt(Buffer.from(user.pushKey, "base64"), content) };
+}
+
+async function sendPushNotification(user, chat, message) {
     try {
-        const response = await admin.messaging().send(message);
-        safeLog("Successfully sent message:", response);
+        const started = Date.now();
+        const response = await admin.messaging().send({
+            token: user.fcmToken,
+            data: await pushData(user, chat, message),
+            android: {
+                priority: "HIGH",
+            },
+            apns: {
+                headers: {
+                    "apns-priority": "10"
+                },
+                payload: {
+                    aps: {
+                        sound: "default"
+                    }
+                }
+            }
+        });
+        safeLog(`Successfully sent message in ${Date.now() - started} ms:`, response);
     } catch (error) {
         safeLog("Error sending message:", error);
     }
@@ -97,5 +117,6 @@ module.exports = {
     auth,
     isEmptyObject,
     sendPushNotification,
+    validPushKey,
     broadcast
 }

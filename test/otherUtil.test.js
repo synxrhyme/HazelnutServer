@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 
 const { auth, isEmptyObject, sendPushNotification, broadcast } = req("util/OtherUtil.js");
+const { aesGcmDecrypt } = req("util/CryptUtils.js");
 const { StatusCodes } = req("schemes/StatusCodes.js");
 const { generateAuthToken } = req("util/TokenGeneration.js");
 const { createModels } = require("./helpers/fakeModel");
@@ -73,19 +74,45 @@ describe("OtherUtil.isEmptyObject", () => {
 });
 
 describe("OtherUtil.sendPushNotification", () => {
-    it("sendet Data-only-Push mit chatName/chatId/sentTimestamp als Strings", async () => {
-        await sendPushNotification("fcm-1", { chatName: "Team", chatId: 7 }, "2026-11-30T10:00:00.000Z");
-        assert.equal(pushes.sent.length, 1);
+    const chat = { chatName: "Team", chatId: 7 };
+    const message = { messageId: "m1", chatId: 7, senderId: "u-a", senderName: "alice", text: "Hallo 🌰", sentTimestamp: "2026-11-30T10:00:00.000Z" };
+    const key = Buffer.alloc(32, 7);
+    const user = { fcmToken: "fcm-1", pushKey: key.toString("base64") };
+    const content = async () => {
+        const { iv, data, tag } = pushes.sent[0].data;
+        return JSON.parse(await aesGcmDecrypt(key, iv, data, tag));
+    };
+
+    it("verschlüsselt Text, Absender und Chat und sendet Data-only mit hoher Priorität", async () => {
+        await sendPushNotification(user, chat, message);
         const msg = pushes.sent[0];
         assert.equal(msg.token, "fcm-1");
-        assert.deepEqual(msg.data, { type: "new_message", chatName: "Team", chatId: "7", sentTimestamp: "2026-11-30T10:00:00.000Z" });
+        assert.deepEqual(Object.keys(msg.data).sort(), ["data", "iv", "tag", "type"], "sonst nichts im Klartext");
+        assert.deepEqual(await content(), { ...message, chatName: "Team" });
         assert.equal(msg.android.priority, "HIGH");
         assert.equal(msg.notification, undefined, "kein Notification-Block (Data-only)");
     });
 
+    it("lange Nachricht: gekürzte Vorschau innerhalb der 4096 Bytes von FCM", async () => {
+        for (const char of ["a", "🌰", "\u0001"]) {
+            pushes.sent.length = 0;
+            await sendPushNotification(user, chat, { ...message, text: char.repeat(6000) });
+            const size = Object.entries(pushes.sent[0].data).reduce((n, [k, v]) => n + Buffer.byteLength(k + v), 0);
+            assert.ok(size <= 4096, `${size} Bytes`);
+            const { text, truncated } = await content();
+            assert.equal(truncated, true);
+            assert.equal(text, char.repeat(200) + "…");
+        }
+    });
+
+    it("alte App ohne Schlüssel: bisheriges Format ohne Text und Absender", async () => {
+        await sendPushNotification({ fcmToken: "fcm-1" }, chat, message);
+        assert.deepEqual(pushes.sent[0].data, { type: "new_message", chatName: "Team", chatId: "7", sentTimestamp: message.sentTimestamp });
+    });
+
     it("FCM-Fehler werden geschluckt und geloggt", async () => {
         pushes.failNext = true;
-        await assert.doesNotReject(sendPushNotification("fcm-1", { chatName: "T", chatId: 1 }, "t"));
+        await assert.doesNotReject(sendPushNotification(user, chat, message));
         assert.ok(logs.some((l) => String(l[0]).includes("Error sending message")));
     });
 });
