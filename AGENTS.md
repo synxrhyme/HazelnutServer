@@ -29,7 +29,7 @@ Node.js-Server des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen
 
 ## Schnittstelle zum Client
 
-- Der Client liegt daneben in `../hazelnut_android`. `schemes/StatusCodes.js` und
+- Der Client liegt daneben in `../HazelnutClient`. `schemes/StatusCodes.js` und
   `packages/hazelnut_shared/lib/status_codes.dart` von Hand synchron halten, Nummern nie umsortieren.
 - Änderungen an Headern, Feldern, Statuscodes oder Auth auch in `hazelnut-schnittstelle.md` im Vault nachziehen.
 - `old/` ist toter Code aus der Zeit vor xstate, nicht als Referenz nutzen.
