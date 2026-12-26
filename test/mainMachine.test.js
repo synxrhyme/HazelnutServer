@@ -45,7 +45,7 @@ describe("mainMachine — kompletter Verbindungsablauf", () => {
         const c = await connect();
         assert.equal(stateOf(c.actor), '"waitingForInitialMessage"');
 
-        assert.deepEqual(await c.handshake(), { header: "handshake_response", statusCode: StatusCodes.SUCCESS });
+        assert.deepEqual(await c.handshake(), { header: "handshake_response", statusCode: StatusCodes.SUCCESS, version: req("package.json").version });
         assert.equal(stateOf(c.actor), '"auth"');
 
         const token = generateAuthToken("u1", JWT_SECRET);

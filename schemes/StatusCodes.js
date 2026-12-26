@@ -17,6 +17,9 @@ const StatusCodes = Object.freeze({
     APP_ALREADY_REGISTERED: 6,
     FCM_TOKEN_MISSING: 7,
 
+    // handshake_response: Hauptversion von App und Server verschieden
+    VERSION_INCOMPATIBLE: 8,
+
     // create_chat
     CHAT_ALREADY_EXISTS: 100,
 

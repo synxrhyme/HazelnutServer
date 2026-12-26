@@ -94,7 +94,7 @@ class HandshakeClient {
         return c;
     }
 
-    keyExchange({ identifier, idHashAlgo = "sha256", badSignature = false, omitAuthKey = false, timestamp = Date.now() } = {}) {
+    keyExchange({ identifier, idHashAlgo = "sha256", badSignature = false, omitAuthKey = false, timestamp = Date.now(), version } = {}) {
         const sig = badSignature
             ? Buffer.alloc(64, 1)
             : crypto.sign(null, Buffer.concat([Buffer.from(this.kemKeys.publicKey), Buffer.from(timestamp.toString())]), this.ed.privateKey);
@@ -104,6 +104,7 @@ class HandshakeClient {
             timestamp,
             authSignature: sig.toString("base64"),
             id: crypto.createHash(idHashAlgo).update(identifier).digest("base64"),
+            version,
         };
         if (!omitAuthKey) msg.authPublicKey = this.edRaw.toString("base64");
         return msg;

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 
 const { handshakeMachine } = req("machines/handshakeMachine.js");
+const { version: serverVersion } = req("package.json");
 const { FakeClient, HandshakeClient, startActor, stateOf, statusOf, until } = require("./helpers/fakes");
 
 beforeEach(resetCaptures);
@@ -44,7 +45,7 @@ describe("handshakeMachine — Gutfall", () => {
 
         assert.equal(statusOf(actor), "done");
         assert.equal(stateOf(actor), '"done"');
-        assert.deepEqual(await client.decrypted(1), { header: "handshake_response", statusCode: 0 });
+        assert.deepEqual(await client.decrypted(1), { header: "handshake_response", statusCode: 0, version: serverVersion });
         assert.equal(client.closed, false);
         assert.deepEqual(errors, []);
     });
@@ -155,6 +156,40 @@ describe("handshakeMachine — Ablehnungen (Socket wird geschlossen)", () => {
         t.mock.timers.tick(1);
         await until(() => finished(ctx.actor), { label: "Timeout" });
         assert.equal(ctx.client.closed, true);
+    });
+});
+
+describe("handshakeMachine — Versionsabgleich", () => {
+    const major = parseInt(serverVersion, 10);
+
+    async function answerTo(version) {
+        const ctx = await begin({ version });
+        await until(() => ctx.client.sent.length === 1, { label: "response" });
+        const { message } = await ctx.sim.confirm(ctx.client.sent[0]);
+        ctx.actor.send({ type: "WS_MESSAGE_CONFIRM", parsed: message });
+        await until(() => finished(ctx.actor), { label: "Ende" });
+        return { ...ctx, reply: await ctx.client.decrypted(1) };
+    }
+
+    it("gleiche Hauptversion wird angenommen", async () => {
+        const { reply, client, actor } = await answerTo(`${major}.99.99`);
+        assert.equal(reply.statusCode, 0);
+        assert.equal(client.closed, false);
+        assert.equal(statusOf(actor), "done");
+    });
+
+    for (const version of [`${major + 1}.0.0`, `${major - 1}.9.9`, "kaputt", {}]) {
+        it(`App-Version ${JSON.stringify(version)} bekommt die Begründung, dann schließt der Socket`, async () => {
+            const { reply, client, actor } = await answerTo(version);
+            assert.deepEqual(reply, { header: "handshake_response", statusCode: 8, version: serverVersion });
+            assert.equal(client.closed, true);
+            assert.equal(statusOf(actor), "error");
+        });
+    }
+
+    it("App ohne Versionsangabe (bis 1.0.1) gilt als 1.x", async () => {
+        const { reply } = await answerTo(undefined);
+        assert.equal(reply.statusCode, major === 1 ? 0 : 8);
     });
 });
 

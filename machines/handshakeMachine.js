@@ -3,6 +3,7 @@ const { safeLog } = require("../util/ServerControl");
 const crypto = require("node:crypto");
 const { deriveAesKey, aesGcmEncrypt } = require("../util/CryptUtils");
 const { StatusCodes } = require("../schemes/StatusCodes");
+const { version: serverVersion } = require("../package.json");
 
 // Fester Server-Schlüssel, in der App hinterlegt (serverPublicKey in websocket_handshake.dart).
 // Fehlt er in der .env, startet der Server absichtlich nicht.
@@ -12,6 +13,9 @@ const serverPrivateKey = crypto.createPrivateKey({
     type: "pkcs8"
 });
 const serverPublicKeyRaw = crypto.createPublicKey(serverPrivateKey).export({ format: "der", type: "spki" }).subarray(-32);
+
+// Nur gleiche Hauptversionen dürfen miteinander reden. Apps bis 1.0.1 schicken keine Version.
+const isCompatible = (appVersion = "1.0.0") => parseInt(appVersion, 10) === parseInt(serverVersion, 10);
 
 const handshakeMachine = createMachine(
     {
@@ -334,7 +338,7 @@ const handshakeMachine = createMachine(
                 always: [
                     {
                         guard: "isValidHash",
-                        target: "informingClientOfSuccess",
+                        target: "informingClient",
                         actions: ({ context }) => {
                             //safeLog("Confirmation valid, imforming client...");
                             context.client.sessionKey = context.aesKey;
@@ -347,15 +351,16 @@ const handshakeMachine = createMachine(
                 ]
             },
 
-            informingClientOfSuccess: {
+            informingClient: {
                 invoke: {
                     src: fromPromise(async ({ input }) => {
-                        const successMessage = {
+                        const response = {
                             header: "handshake_response",
-                            statusCode: StatusCodes.SUCCESS
+                            statusCode: input.compatible ? StatusCodes.SUCCESS : StatusCodes.VERSION_INCOMPATIBLE,
+                            version: serverVersion
                         };
 
-                        const enc = await aesGcmEncrypt(input.sessionKey, JSON.stringify(successMessage));
+                        const enc = await aesGcmEncrypt(input.sessionKey, JSON.stringify(response));
                         const reply = JSON.stringify({ type: "enc", iv: enc.iv, data: enc.data, tag: enc.tag });
                         input.client.send(reply);
 
@@ -363,9 +368,13 @@ const handshakeMachine = createMachine(
                     }),
                     input: ({ context }) => ({
                         client: context.client,
-                        sessionKey: context.client.sessionKey
+                        sessionKey: context.client.sessionKey,
+                        compatible: isCompatible(context.data.version)
                     }),
-                    onDone: 'done',
+                    onDone: [
+                        { guard: ({ context }) => isCompatible(context.data.version), target: 'done' },
+                        { target: 'error.versionIncompatible' }
+                    ],
                     onError: 'error.informingClientError'
                 }
             },
@@ -401,7 +410,8 @@ const handshakeMachine = createMachine(
                     sendingPlainError:       {},
                     confirmationInvalid:     {},
                     confirmationHashInvalid: {},
-                    informingClientError:    {}
+                    informingClientError:    {},
+                    versionIncompatible:     {}
                 },
                 entry: ({ context, self }) => {
                     console.error("Handshake Fehler:", self.getSnapshot().value);
