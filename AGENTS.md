@@ -19,9 +19,10 @@ Node.js-Server des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen
 4. Nur wenn sich Servercode geändert hat: Server neu starten (`ssh -t raspi tmux attach -t hzserver`,
    Strg+C, `sudo npm start`). Das trennt alle verbundenen Apps.
 
-## Nur auf dem Pi, nicht in Git
+## Nur auf dem Pi, nicht in diesem Repo
 
-`.env`, `serviceAccountKey.json` und `public/` (Website und APKs) sind ignoriert, ein Pull fasst sie nicht an.
+`.env`, `serviceAccountKey.json` und `public/` sind ignoriert, ein Pull fasst sie nicht an.
+`public/` ist ein Clone des privaten Repos `HazelnutWebsite` (lokal in `../HazelnutWebsite`) und wird dort eigens gepullt.
 `release.ps1` im Client-Repo lädt neue APKs direkt nach `public/apk/`. Geheimnisse nie committen, das Repo ist öffentlich.
 
 `npm test` braucht keine dieser Dateien und keine Datenbank. `npm start` braucht `.env`, `serviceAccountKey.json` und MongoDB.
