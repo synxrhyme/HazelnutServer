@@ -5,8 +5,8 @@ const assert = require("node:assert/strict");
 const { WebSocketServer, WebSocket } = require("ws");
 const { createActor } = require("xstate");
 
-const { handleClientMessage, attachClient } = req("util/MessageRouter.js");
-const { mainMachine } = req("machines/mainMachine.js");
+const { handleClientMessage, attachClient } = req("util/MessageRouter.ts");
+const { mainMachine } = req("machines/mainMachine.ts");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, encFrame } = require("./helpers/fakes");
 

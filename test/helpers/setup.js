@@ -1,6 +1,6 @@
 // Muss in JEDER Testdatei als erstes require() stehen.
-// - setzt Test-Env (JWT_SECRET wird von util/OtherUtil.js beim Laden gelesen)
-// - ersetzt util/ServerControl.js (readline auf stdin würde den Testprozess offen halten)
+// - setzt Test-Env (JWT_SECRET wird von util/OtherUtil.ts beim Laden gelesen)
+// - ersetzt util/ServerControl.ts (readline auf stdin würde den Testprozess offen halten)
 // - ersetzt firebase-admin (kein echter FCM-Versand)
 const Module = require("node:module");
 const path   = require("node:path");
@@ -23,7 +23,7 @@ function stubModule(resolvedPath, exports) {
 
 // --- ServerControl (safeLog + REPL) ---
 const logs = [];
-stubModule(path.join(ROOT, "util", "ServerControl.js"), {
+stubModule(path.join(ROOT, "util", "ServerControl.ts"), {
     safeLog: (...args) => logs.push(args),
     rl: { prompt() {}, on() {}, close() {} },
 });

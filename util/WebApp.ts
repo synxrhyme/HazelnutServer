@@ -1,15 +1,15 @@
-const express = require("express");
-const path    = require("path");
-const fs      = require("fs");
+import express from "express";
+import path from "path";
+import fs from "fs";
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
-function hasWebsite(publicDir = PUBLIC_DIR) {
+export function hasWebsite(publicDir = PUBLIC_DIR) {
     return fs.existsSync(path.join(publicDir, "index.html"));
 }
 
-// Website (Port 1001). Aus main.js extrahiert, damit sie ohne listen() testbar ist.
-function createWebApp(publicDir = PUBLIC_DIR) {
+// Website (Port 1001). Aus main.ts extrahiert, damit sie ohne listen() testbar ist.
+export function createWebApp(publicDir = PUBLIC_DIR) {
     const app = express();
 
     app.use(express.static(publicDir, {
@@ -43,5 +43,3 @@ function createWebApp(publicDir = PUBLIC_DIR) {
 
     return app;
 }
-
-module.exports = { createWebApp, hasWebsite };

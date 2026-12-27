@@ -2,10 +2,11 @@
   "name": "hazelnut",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "main.ts",
   "scripts": {
-    "start": "node main.js",
-    "test": "node --test test/*.test.js"
+    "start": "node --import tsx main.ts",
+    "test": "node --import tsx --test test/*.test.js",
+    "typecheck": "tsc"
   },
   "keywords": [],
   "author": "synxrhyme",
@@ -20,9 +21,17 @@
     "jsonwebtoken": "^9.0.2",
     "libphonenumber-js": "^1.12.22",
     "mongoose": "^8.16.4",
+    "tsx": "^4.23.16",
     "util": "^0.12.5",
     "uuidv7": "^1.2.1",
     "ws": "^8.18.3",
     "xstate": "^5.29.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^20.19.43",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2"
   }
 }

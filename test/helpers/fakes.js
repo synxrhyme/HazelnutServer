@@ -1,7 +1,7 @@
 const crypto = require("node:crypto");
 const { createActor } = require("xstate");
 const { req } = require("./setup");
-const { aesGcmEncrypt, aesGcmDecrypt, deriveAesKey } = req("util/CryptUtils.js");
+const { aesGcmEncrypt, aesGcmDecrypt, deriveAesKey } = req("util/CryptUtils.ts");
 
 // ---------- WebSocket-Client ----------
 class FakeClient {

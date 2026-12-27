@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { createWebApp, hasWebsite } = req("util/WebApp.js");
+const { createWebApp, hasWebsite } = req("util/WebApp.ts");
 
 describe("hasWebsite", () => {
     it("nur wahr, wenn der Ordner eine index.html enthält", () => {

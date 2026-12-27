@@ -3,9 +3,9 @@ const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 
-const { authMachine } = req("machines/authMachine.js");
-const { StatusCodes } = req("schemes/StatusCodes.js");
-const { generateAuthToken } = req("util/TokenGeneration.js");
+const { authMachine } = req("machines/authMachine.ts");
+const { StatusCodes } = req("schemes/StatusCodes.ts");
+const { generateAuthToken } = req("util/TokenGeneration.ts");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, deviceKey, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
 

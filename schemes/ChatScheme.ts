@@ -1,6 +1,6 @@
-const mongoose = require("mongoose");
+import mongoose from "mongoose";
 
-const ChatScheme = new mongoose.Schema({
+export const ChatScheme = new mongoose.Schema({
     chatId:      Number,
     chatName:    String,
     chatAuth:    String,
@@ -12,5 +12,3 @@ const ChatScheme = new mongoose.Schema({
     createdByName:    String,
     createdTimestamp: String,
 });
-
-module.exports = { ChatScheme };

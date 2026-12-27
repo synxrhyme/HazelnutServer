@@ -1,22 +1,26 @@
-const { aesGcmEncrypt } = require("./CryptUtils");
-const { safeLog } = require("./ServerControl");
-const { StatusCodes } = require("../schemes/StatusCodes");
-const jwt = require("jsonwebtoken");
-const admin = require("firebase-admin");
-const JWT_SECRET_KEY = process.env.JWT_SECRET;
+import { aesGcmEncrypt } from "./CryptUtils";
+import { safeLog } from "./ServerControl";
+import { StatusCodes, type StatusCode } from "../schemes/StatusCodes";
+import jwt from "jsonwebtoken";
+import admin from "firebase-admin";
+import type { Broadcast, ChatMessage } from "../schemes/Protocol";
+import type { Chat, ChatModel, ClientList, MessageModel, User, UserDocument, UserModel } from "../types";
 
-async function auth(userModel, userId, token) {
+const JWT_SECRET_KEY = process.env.JWT_SECRET!;
+
+export async function auth(userModel: UserModel, userId: string, token: string): Promise<StatusCode> {
     try {
         const user = await userModel.findOne({ userId: userId });
         if (user == null) return StatusCodes.AUTH_USER_NOT_FOUND;
 
-        const payload = jwt.verify(token, JWT_SECRET_KEY);
+        const payload = jwt.verify(token, JWT_SECRET_KEY) as jwt.JwtPayload;
         if (payload.userId !== userId) return StatusCodes.AUTH_TOKEN_INVALID;
 
         return StatusCodes.SUCCESS;
     }
 
-    catch (err) {
+    catch (error) {
+        const err = error as Error;
         if (err.name === "TokenExpiredError") return StatusCodes.AUTH_TOKEN_EXPIRED;
         if (err.name === "JsonWebTokenError") return StatusCodes.AUTH_TOKEN_INVALID;
         console.error("auth() Fehler:", err);
@@ -24,7 +28,7 @@ async function auth(userModel, userId, token) {
     }
 }
 
-function isEmptyObject(obj) {
+export function isEmptyObject(obj: object) {
     for (var key in obj) {
         if (Object.prototype.hasOwnProperty.call(obj, key)) {
             return false;
@@ -37,11 +41,11 @@ function isEmptyObject(obj) {
 const MAX_PUSH_CONTENT_BYTES = 2800;
 const PUSH_PREVIEW_CHARS = 200;
 
-const validPushKey = (key) =>
+export const validPushKey = (key: unknown) =>
     typeof key === "string" && Buffer.from(key, "base64").length === 32 ? key : null;
 
 // Google sieht vom Inhalt nur den Geheimtext. Der Server verschlüsselt, bis das mit Ende-zu-Ende der Absender tut.
-async function pushData(user, chat, message) {
+async function pushData(user: User, chat: Pick<Chat, "chatId" | "chatName">, message: ChatMessage): Promise<Record<string, string>> {
     // Alte Apps haben keinen Schlüssel und kennen nur dieses Format
     if (!user.pushKey) return {
         type: "new_message",
@@ -59,14 +63,14 @@ async function pushData(user, chat, message) {
     return { type: "new_message", ...await aesGcmEncrypt(Buffer.from(user.pushKey, "base64"), content) };
 }
 
-async function sendPushNotification(user, chat, message) {
+export async function sendPushNotification(user: User, chat: Pick<Chat, "chatId" | "chatName">, message: ChatMessage) {
     try {
         const started = Date.now();
         const response = await admin.messaging().send({
-            token: user.fcmToken,
+            token: user.fcmToken!, // wird nur mit Token aufgerufen
             data: await pushData(user, chat, message),
             android: {
-                priority: "HIGH",
+                priority: "HIGH" as "high", // so erwartet es FCM, die Typen kennen nur Kleinschreibung
             },
             apns: {
                 headers: {
@@ -86,7 +90,7 @@ async function sendPushNotification(user, chat, message) {
 }
 
 // Löscht einen User samt Chat-Mitgliedschaften und eigenen Nachrichten (REPL delete_user + delete_account).
-async function deleteUserData(User, Chat, Message, user) {
+export async function deleteUserData(User: UserModel, Chat: ChatModel, Message: MessageModel, user: UserDocument) {
     await Promise.all([
         User.deleteOne({ _id: user._id }),
         Chat.updateMany({ users: user._id }, { $pull: { users: user._id } }),
@@ -96,7 +100,7 @@ async function deleteUserData(User, Chat, Message, user) {
     ]);
 }
 
-async function broadcast(wss, payload) {
+export async function broadcast(wss: ClientList, payload: Broadcast) {
     const receiversList = payload.body.receiversList;
 
     wss.clients.forEach(async (client) => {
@@ -111,12 +115,3 @@ async function broadcast(wss, payload) {
         }
     });
 };
-
-module.exports = {
-    deleteUserData,
-    auth,
-    isEmptyObject,
-    sendPushNotification,
-    validPushKey,
-    broadcast
-}

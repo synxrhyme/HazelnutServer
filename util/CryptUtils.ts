@@ -1,6 +1,7 @@
-const crypto = require("crypto");
+import crypto from "crypto";
+import type { DeviceProof } from "../schemes/Protocol";
 
-async function aesGcmDecrypt(aesKey, ivBase64, ciphertextBase64, authTagBase64) {
+export async function aesGcmDecrypt(aesKey: Buffer, ivBase64: string, ciphertextBase64: string, authTagBase64: string) {
     const iv = new Uint8Array(Buffer.from(ivBase64, "base64"));
     const data = Buffer.from(ciphertextBase64, "base64");
     const authTag = Buffer.from(authTagBase64, "base64");
@@ -24,7 +25,7 @@ async function aesGcmDecrypt(aesKey, ivBase64, ciphertextBase64, authTagBase64) 
     return new TextDecoder().decode(decryptedBuffer);
 }
 
-async function aesGcmEncrypt(aesKey, plaintextStr) {
+export async function aesGcmEncrypt(aesKey: Buffer, plaintextStr: string) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const plaintext = new TextEncoder().encode(plaintextStr);
 
@@ -53,7 +54,7 @@ async function aesGcmEncrypt(aesKey, plaintextStr) {
     };
 }
 
-async function deriveAesKey(sharedSecret, salt = null, info = null) {
+export async function deriveAesKey(sharedSecret: Buffer, salt: Buffer | null = null, info: Buffer | null = null) {
     const actualSalt = salt ?? Buffer.alloc(32, 0);
     const actualInfo = info ?? Buffer.from('mlkem768-hkdf-aes256gcm-v1', 'utf8');
 
@@ -70,7 +71,7 @@ async function deriveAesKey(sharedSecret, salt = null, info = null) {
 
 // Prüft die Unterschrift des Geräteschlüssels (P-256 im Android-Keystore) und gibt dessen Hash zurück, sonst null.
 // Der Session-Key in der Unterschrift bindet sie an diese Verbindung: mitgeschnitten ist sie wertlos.
-function verifyDeviceKey(body, userId, sessionKey) {
+export function verifyDeviceKey(body: DeviceProof, userId: string, sessionKey: Buffer) {
     try {
         const der = Buffer.from(body.deviceKey, "base64");
         const sessionHash = crypto.createHash("sha256").update(sessionKey).digest("base64");
@@ -85,5 +86,3 @@ function verifyDeviceKey(body, userId, sessionKey) {
         return null; // fehlende oder unlesbare Felder
     }
 }
-
-module.exports = { aesGcmDecrypt, aesGcmEncrypt, deriveAesKey, verifyDeviceKey };

@@ -1,6 +1,6 @@
-const mongoose = require("mongoose");
+import mongoose from "mongoose";
 
-const MessageScheme = new mongoose.Schema({
+export const MessageScheme = new mongoose.Schema({
     messageId:               String,
     chatId:                  Number,
     senderId:                String,
@@ -24,5 +24,3 @@ MessageScheme.index({ chatId: 1, messageId: -1 });
 
 // Quittungen der eigenen Nachrichten (sync_messages)
 MessageScheme.index({ senderId: 1, messageId: -1 });
-
-module.exports = { MessageScheme };

@@ -1,16 +1,14 @@
-const readline = require("readline");
+import readline from "readline";
 
-const rl = readline.createInterface({
+export const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
     prompt: "> ",
 });
 
-function safeLog(...args) {
+export function safeLog(...args: unknown[]) {
     readline.cursorTo(process.stdout, 0);
     readline.clearLine(process.stdout, 0);
     console.log(...args);
     rl.prompt(true); // true = force redraw inkl. bereits getippter Eingabe
 }
-
-module.exports = { safeLog, rl };

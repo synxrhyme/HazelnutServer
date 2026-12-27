@@ -5,10 +5,10 @@ const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 
-const { mainMachine } = req("machines/mainMachine.js");
-const { handleClientMessage } = req("util/MessageRouter.js");
-const { generateAuthToken } = req("util/TokenGeneration.js");
-const { StatusCodes } = req("schemes/StatusCodes.js");
+const { mainMachine } = req("machines/mainMachine.ts");
+const { handleClientMessage } = req("util/MessageRouter.ts");
+const { generateAuthToken } = req("util/TokenGeneration.ts");
+const { StatusCodes } = req("schemes/StatusCodes.ts");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, fakeWss, encFrame, deviceKey, HandshakeClient, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
 

@@ -3,7 +3,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 
-const { generateUserID, generateAuthToken } = req("util/TokenGeneration.js");
+const { generateUserID, generateAuthToken } = req("util/TokenGeneration.ts");
 
 describe("TokenGeneration.generateUserID", () => {
     it("ist eindeutig und enthält nichts vom FCM-Token", () => {

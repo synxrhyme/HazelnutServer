@@ -4,10 +4,10 @@ const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 
-const { appMachine } = req("machines/appMachine.js");
-const { StatusCodes } = req("schemes/StatusCodes.js");
-const { generateAuthToken } = req("util/TokenGeneration.js");
-const { aesGcmDecrypt } = req("util/CryptUtils.js");
+const { appMachine } = req("machines/appMachine.ts");
+const { StatusCodes } = req("schemes/StatusCodes.ts");
+const { generateAuthToken } = req("util/TokenGeneration.ts");
+const { aesGcmDecrypt } = req("util/CryptUtils.ts");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, fakeWss, startActor, stateOf, statusOf, until, settle } = require("./helpers/fakes");
 

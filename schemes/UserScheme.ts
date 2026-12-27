@@ -1,6 +1,6 @@
-const mongoose = require("mongoose");
+import mongoose from "mongoose";
 
-const UserScheme = new mongoose.Schema({
+export const UserScheme = new mongoose.Schema({
     userId:           String,
     username:         String,
     fcmToken:         String, // null = keine Einwilligung in Push
@@ -11,5 +11,3 @@ const UserScheme = new mongoose.Schema({
     online:           { type: Boolean, default: false },
     lastSeen:         { type: String,  default: () => new Date().toISOString() },
 });
-
-module.exports = { UserScheme };

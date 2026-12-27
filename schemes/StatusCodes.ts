@@ -2,7 +2,7 @@
 // Jede Bedeutung hat genau eine Zahl — unabhängig davon, welche Aktion beantwortet wird.
 // Gegenstück im Client: packages/hazelnut_shared/lib/status_codes.dart (muss identisch sein).
 // Zahlen sind Wire-Format: nur ergänzen, nie umnummerieren.
-const StatusCodes = Object.freeze({
+export const StatusCodes = Object.freeze({
     SUCCESS: 0,
 
     // Auth (Login, Refresh, Auth pro Nachricht)
@@ -33,10 +33,12 @@ const StatusCodes = Object.freeze({
 
     // fetch_history (CHAT_NOT_FOUND = 200 wird mitbenutzt)
     NOT_CHAT_MEMBER: 400,
-});
+} as const);
+
+export type StatusCode = (typeof StatusCodes)[keyof typeof StatusCodes];
 
 // Antwort-Header je Anfrage-Header (für Auth-/Fehlerantworten im App-State)
-const ResponseHeaders = Object.freeze({
+export const ResponseHeaders: Readonly<Record<string, string>> = Object.freeze({
     create_chat:      "chat_creation_response",
     join_chat:        "join_response",
     new_message:      "message_response",
@@ -47,5 +49,3 @@ const ResponseHeaders = Object.freeze({
     delete_account:   "delete_account_response",
     set_push:         "set_push_response",
 });
-
-module.exports = { StatusCodes, ResponseHeaders };

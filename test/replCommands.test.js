@@ -2,7 +2,7 @@ const { req } = require("./helpers/setup");
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createReplHandler } = req("util/ReplCommands.js");
+const { createReplHandler } = req("util/ReplCommands.ts");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, fakeWss } = require("./helpers/fakes");
 
@@ -95,7 +95,7 @@ describe("REPL: reload", () => {
 });
 
 describe("REPL: status", () => {
-    it("meldet die Anzahl verbundener Clients", { todo: "wss.clients ist ein Set → .length ist undefined, sollte .size sein" }, async () => {
+    it("meldet die Anzahl verbundener Clients", async () => {
         const s = await setup();
         await s.handle("status");
         assert.match(s.out.at(-1), /2 Clients verbunden/);

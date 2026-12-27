@@ -1,0 +1,14 @@
+{
+  // Nur Typprüfung (npm run typecheck). Gestartet wird direkt mit tsx, es gibt keinen Build-Ordner.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["main.ts", "types.ts", "machines", "schemes", "util"]
+}

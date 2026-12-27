@@ -3,7 +3,7 @@ const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 
-const { handshakeMachine } = req("machines/handshakeMachine.js");
+const { handshakeMachine } = req("machines/handshakeMachine.ts");
 const { version: serverVersion } = req("package.json");
 const { FakeClient, HandshakeClient, startActor, stateOf, statusOf, until } = require("./helpers/fakes");
 

@@ -1,9 +1,51 @@
-const { createMachine, assign, fromPromise } = require("xstate");
-const { safeLog } = require("../util/ServerControl");
-const crypto = require("node:crypto");
-const { deriveAesKey, aesGcmEncrypt } = require("../util/CryptUtils");
-const { StatusCodes } = require("../schemes/StatusCodes");
-const { version: serverVersion } = require("../package.json");
+import { createMachine, assign, fromPromise } from "xstate";
+import { safeLog } from "../util/ServerControl";
+import crypto from "node:crypto";
+import { deriveAesKey, aesGcmEncrypt } from "../util/CryptUtils";
+import { StatusCodes } from "../schemes/StatusCodes";
+import { version as serverVersion } from "../package.json";
+import type { MLDSA65, MLKEM768 } from "@oqs/liboqs-js";
+import type { KeyConfirmation, KeyExchange } from "../schemes/Protocol";
+import type { Client, ConfirmEvent } from "../types";
+
+type HandshakeInput = {
+    client: Client;
+    initialMessage: KeyExchange | null;
+    identifier?: string;
+};
+
+// Alles mit null füllt sich Schritt für Schritt. Ein "!" im Code heißt: ein früherer Zustand hat das Feld gesetzt.
+type HandshakeContext = {
+    client: Client;
+    data: KeyExchange;
+    identifier?: string;
+
+    clientEd25519PublicKey: crypto.KeyObject | null;
+    clientIsVerifiedInitial: boolean | null;
+    clientIsVerifiedConfirm: boolean | null;
+
+    kem: MLKEM768 | null;
+    signer: MLDSA65 | null;
+
+    mlkemPublicKeyBytes: Uint8Array | null;
+    mldsaKeypair: { publicKey: Uint8Array; secretKey: Uint8Array } | null;
+
+    ciphertext: Uint8Array | null;
+    sharedSecret: Uint8Array | null;
+    aesKey: Buffer | null;
+    aesKeyHash: string | null;
+
+    timestamp: number | null;
+    messageToSign: Buffer | null;
+
+    mldsaPublicKeyRaw: Uint8Array | null;
+    mldsaSignature: Uint8Array | null;
+
+    ed25519Signature: Buffer | null;
+
+    replyPayload: object | null;
+    keyConfirmationMessage: KeyConfirmation | null;
+};
 
 // Fester Server-Schlüssel, in der App hinterlegt (serverPublicKey in websocket_handshake.dart).
 // Fehlt er in der .env, startet der Server absichtlich nicht.
@@ -17,14 +59,20 @@ const serverPublicKeyRaw = crypto.createPublicKey(serverPrivateKey).export({ for
 // Nur gleiche Hauptversionen dürfen miteinander reden. Apps bis 1.0.1 schicken keine Version.
 const isCompatible = (appVersion = "1.0.0") => parseInt(appVersion, 10) === parseInt(serverVersion, 10);
 
-const handshakeMachine = createMachine(
+export const handshakeMachine = createMachine(
     {
         id: 'handshake',
         initial: 'verifyingClientPayload',
 
+        types: {} as {
+            context: HandshakeContext;
+            events: ConfirmEvent;
+            input: HandshakeInput;
+        },
+
         context: ({ input }) => ({
             client:     input.client         ?? undefined,
-            data:       input.initialMessage ?? undefined,
+            data:       input.initialMessage!,
             identifier: input.identifier     ?? undefined,
 
             clientEd25519PublicKey: null,
@@ -90,7 +138,7 @@ const handshakeMachine = createMachine(
                                 const isValid = crypto.verify(
                                     null,
                                     messageToVerify,
-                                    context.clientEd25519PublicKey,
+                                    context.clientEd25519PublicKey!,
                                     Buffer.from(context.data.authSignature, "base64")
                                 );
 
@@ -142,8 +190,7 @@ const handshakeMachine = createMachine(
                         target: 'generatingKeys'
                     },
                     { target: 'IDNoMatchError' }
-                ],
-                onError: 'error.validatingIDError'
+                ]
             },
 
             generatingKeys: {
@@ -155,27 +202,25 @@ const handshakeMachine = createMachine(
                             return mlkemPublicKeyBytes;
                         },
                         mldsaKeypair: ({ context }) => {
-                            const mldsaKeypair = context.signer.generateKeyPair();
+                            const mldsaKeypair = context.signer!.generateKeyPair();
                             return mldsaKeypair;
                         }
                     })                    
                 ],
-                always: 'encapsulating',
-                onError: 'error.keyGenError'
+                always: 'encapsulating'
             },
 
             encapsulating: {
                 entry: assign(({ context }) => {
                     //safeLog("Encapsulating...");
-                    const { ciphertext, sharedSecret } = context.kem.encapsulate(context.mlkemPublicKeyBytes);
+                    const { ciphertext, sharedSecret } = context.kem!.encapsulate(context.mlkemPublicKeyBytes!);
                     return {
                         ...context,
                         ciphertext,
                         sharedSecret
                     };
                 }),
-                always:  'derivingKey',
-                onError: 'error.encapsulatingError'
+                always:  'derivingKey'
             },
 
             derivingKey: {
@@ -209,13 +254,13 @@ const handshakeMachine = createMachine(
                         const timestamp = Date.now();
 
                         const messageToSign = Buffer.concat([
-                            Buffer.from(context.ciphertext),
+                            Buffer.from(context.ciphertext!),
                             Buffer.from(timestamp.toString())
                         ]);
 
-                        const mldsaSignature = context.signer.sign(
+                        const mldsaSignature = context.signer!.sign(
                             new Uint8Array(messageToSign),
-                            context.mldsaKeypair.secretKey
+                            context.mldsaKeypair!.secretKey
                         );
 
                         const ed25519Signature = crypto.sign(
@@ -224,7 +269,7 @@ const handshakeMachine = createMachine(
                             serverPrivateKey
                         );
 
-                        const mldsaPublicKeyRaw   = context.mldsaKeypair.publicKey;
+                        const mldsaPublicKeyRaw   = context.mldsaKeypair!.publicKey;
 
                         return {
                             ...context,
@@ -236,8 +281,7 @@ const handshakeMachine = createMachine(
                         };
                     })
                 ],
-                always: 'buildingResponse',
-                onError: 'error.signingError'
+                always: 'buildingResponse'
             },
 
             buildingResponse: {
@@ -249,19 +293,18 @@ const handshakeMachine = createMachine(
                                 type: "key_exchange_response",
                                 statusCode: StatusCodes.SUCCESS,
                                 body: {
-                                    ciphertext:        Buffer.from(context.ciphertext).toString("base64"),
-                                    mldsaPublicKeyRaw: Buffer.from(context.mldsaKeypair.publicKey).toString("base64"),
-                                    mldsaSignature:    Buffer.from(context.mldsaSignature).toString("base64"),
+                                    ciphertext:        Buffer.from(context.ciphertext!).toString("base64"),
+                                    mldsaPublicKeyRaw: Buffer.from(context.mldsaKeypair!.publicKey).toString("base64"),
+                                    mldsaSignature:    Buffer.from(context.mldsaSignature!).toString("base64"),
                                     ed25519PublicKey:  serverPublicKeyRaw.toString("base64"),
-                                    ed25519Signature:  context.ed25519Signature.toString("base64"),
+                                    ed25519Signature:  context.ed25519Signature!.toString("base64"),
                                     timestamp:         context.timestamp
                                 }
                             }
                         }
                     }),
                 ],
-                always: 'sendingPlain',
-                onError: 'error.buildingResponseError'
+                always: 'sendingPlain'
             },
 
             sendingPlain: {
@@ -269,14 +312,13 @@ const handshakeMachine = createMachine(
                     //() => safeLog("Sending response to client..."),
                     assign({
                         client: ({ context }) => {
-                            context.client.sessionKey = context.aesKey;
+                            context.client.sessionKey = context.aesKey!;
                             context.client.send(JSON.stringify(context.replyPayload));
                             return context.client;
                         }
                     })
                 ],
-                always: 'waitingForConfirmation',
-                onError: 'error.sendingPlainError'
+                always: 'waitingForConfirmation'
             },
 
             waitingForConfirmation: {
@@ -301,15 +343,15 @@ const handshakeMachine = createMachine(
                         clientIsVerifiedConfirm: ({ context }) => {
                             try {
                                 const messageToVerify = Buffer.concat([
-                                    Buffer.from(context.keyConfirmationMessage.hash, "base64"),
-                                    Buffer.from(context.keyConfirmationMessage.timestamp.toString(), "utf-8")
+                                    Buffer.from(context.keyConfirmationMessage!.hash, "base64"),
+                                    Buffer.from(context.keyConfirmationMessage!.timestamp.toString(), "utf-8")
                                 ]);
 
                                 return crypto.verify(
                                     null,
                                     messageToVerify,
-                                    context.clientEd25519PublicKey,
-                                    Buffer.from(context.keyConfirmationMessage.signature, "base64")
+                                    context.clientEd25519PublicKey!,
+                                    Buffer.from(context.keyConfirmationMessage!.signature, "base64")
                                 );
                             } catch (error) {
                                 console.error("Error occurred while verifying key confirmation:", error);
@@ -324,7 +366,7 @@ const handshakeMachine = createMachine(
                         target: "checkingConfirmationHash",
                         actions: ({ context }) => {
                             //safeLog("Message signature valid, checking confirmation hash...");
-                            context.client.sessionKey = context.aesKey;
+                            context.client.sessionKey = context.aesKey!;
                         }
                     },
                     {
@@ -341,7 +383,7 @@ const handshakeMachine = createMachine(
                         target: "informingClient",
                         actions: ({ context }) => {
                             //safeLog("Confirmation valid, imforming client...");
-                            context.client.sessionKey = context.aesKey;
+                            context.client.sessionKey = context.aesKey!;
                         }
                     },
                     {
@@ -353,7 +395,7 @@ const handshakeMachine = createMachine(
 
             informingClient: {
                 invoke: {
-                    src: fromPromise(async ({ input }) => {
+                    src: fromPromise<void, { client: Client; sessionKey: Buffer; compatible: boolean }>(async ({ input }) => {
                         const response = {
                             header: "handshake_response",
                             statusCode: input.compatible ? StatusCodes.SUCCESS : StatusCodes.VERSION_INCOMPATIBLE,
@@ -401,14 +443,8 @@ const handshakeMachine = createMachine(
                     unknown:                 {},
                     confirmationInvalid:     {},
                     libLoadError:            {},
-                    validatingIDError:       {},
-                    keyGenError:             {},
-                    encapsulatingError:      {},
                     derivingKeyError:        {},
-                    signingError:            {},
-                    buildingResponseError:   {},
                     sendingPlainError:       {},
-                    confirmationInvalid:     {},
                     confirmationHashInvalid: {},
                     informingClientError:    {},
                     versionIncompatible:     {}
@@ -432,7 +468,7 @@ const handshakeMachine = createMachine(
                 return { kem, signer };
             }),
 
-            derivingKey: fromPromise(async ({ input }) => {
+            derivingKey: fromPromise<{ key: Buffer; hash: string }, { sharedSecret: Uint8Array }>(async ({ input }) => {
                 try {
                     const key = await deriveAesKey(Buffer.from(input.sharedSecret));
                     const algo = crypto.createHash('sha256');
@@ -444,15 +480,6 @@ const handshakeMachine = createMachine(
                     throw error;
                 }
             }),
-
-            processHandshakeMessage: async (context, event) => {
-                const msg = event.data
-
-                return {
-                    type: msg.type,
-                    payload: msg
-                };
-            },
         },
 
         guards: {
@@ -468,5 +495,3 @@ const handshakeMachine = createMachine(
         }
     }
 );
-
-module.exports = { handshakeMachine };

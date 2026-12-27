@@ -4,7 +4,7 @@ Der Server für [Hazelnut](https://hazelnut.synxrhyme.com), einen quelloffenen M
 
 [Website](https://hazelnut.synxrhyme.com) · [App herunterladen](https://hazelnut.synxrhyme.com/download) · [App-Repository](https://github.com/synxrhyme/HazelnutClient) · [Rechtliches](https://hazelnut.synxrhyme.com/legal)
 
-Geschrieben in Node.js, mit WebSocket (`ws`), XState und MongoDB.
+Geschrieben in TypeScript für Node.js, mit WebSocket (`ws`), XState und MongoDB.
 
 ## Sicherheit
 
@@ -69,7 +69,10 @@ Der Server läuft auf Port 1002. Die App erwartet TLS (`wss://`), davor gehört 
 
 ```sh
 npm test
+npm run typecheck
 ```
+
+`npm test` prüft das Verhalten, `npm run typecheck` die Typen. Einen Build-Schritt gibt es nicht: `npm start` führt die `.ts`-Dateien über `tsx` direkt aus und prüft dabei keine Typen.
 
 Die Tests der Website werden übersprungen, weil ihre Dateien nicht in diesem Repository liegen.
 
@@ -88,9 +91,10 @@ Die Tests der Website werden übersprungen, weil ihre Dateien nicht in diesem Re
 | Ordner | Inhalt |
 | --- | --- |
 | `machines/` | Zustandsautomaten für Handshake, Anmeldung und Chat |
-| `schemes/` | Datenbankschemas und Statuscodes |
+| `schemes/` | Datenbankschemas, Statuscodes und die Nachrichtentypen (`Protocol.ts`) |
 | `util/` | Verschlüsselung, Token, Website, Konsole |
-| `test/` | Tests |
+| `types.ts` | Typen für Verbindung, Datenbank und Events |
+| `test/` | Tests (JavaScript) |
 
 ## Lizenz
 

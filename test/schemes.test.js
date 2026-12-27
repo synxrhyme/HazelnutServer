@@ -3,10 +3,10 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 
-const { StatusCodes, ResponseHeaders } = req("schemes/StatusCodes.js");
-const { UserScheme } = req("schemes/UserScheme.js");
-const { ChatScheme } = req("schemes/ChatScheme.js");
-const { MessageScheme } = req("schemes/MessageScheme.js");
+const { StatusCodes, ResponseHeaders } = req("schemes/StatusCodes.ts");
+const { UserScheme } = req("schemes/UserScheme.ts");
+const { ChatScheme } = req("schemes/ChatScheme.ts");
+const { MessageScheme } = req("schemes/MessageScheme.ts");
 
 // Eigene Connection ohne connect(): Dokumente lassen sich bauen, ohne DB zu berühren.
 const conn = mongoose.createConnection();

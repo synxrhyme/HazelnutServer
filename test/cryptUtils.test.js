@@ -3,7 +3,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 
-const { aesGcmEncrypt, aesGcmDecrypt, deriveAesKey } = req("util/CryptUtils.js");
+const { aesGcmEncrypt, aesGcmDecrypt, deriveAesKey } = req("util/CryptUtils.ts");
 
 describe("CryptUtils.aesGcmEncrypt / aesGcmDecrypt", () => {
     const key = crypto.randomBytes(32);

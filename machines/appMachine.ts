@@ -1,10 +1,36 @@
-const { uuidv7 } = require("uuidv7");
-const bcrypt = require("bcryptjs");
-const { createMachine, fromPromise, assign } = require("xstate");
-const { sendPushNotification, validPushKey, auth, broadcast, deleteUserData } = require("../util/OtherUtil");
-const { aesGcmEncrypt } = require("../util/CryptUtils");
-const { safeLog } = require("../util/ServerControl");
-const { StatusCodes, ResponseHeaders } = require("../schemes/StatusCodes");
+import { uuidv7 } from "uuidv7";
+import bcrypt from "bcryptjs";
+import { createMachine, fromPromise, assign } from "xstate";
+import { sendPushNotification, validPushKey, auth, broadcast, deleteUserData } from "../util/OtherUtil";
+import { aesGcmEncrypt } from "../util/CryptUtils";
+import { safeLog } from "../util/ServerControl";
+import { StatusCodes, ResponseHeaders, type StatusCode } from "../schemes/StatusCodes";
+import type {
+    AppRequest, Broadcast, ChatMessage, CreateChatRequest, DeleteAccountRequest, FetchHistoryRequest, JoinChatRequest,
+    NewMessageRequest, Receipt, ReceivedMessageRequest, ServerResponse, SetPushRequest, SyncMessagesRequest,
+} from "../schemes/Protocol";
+import type { Client, ClientList, EncryptedEvent, Message, MessageModel, Models, User } from "../types";
+
+type AppInput = Models & {
+    wss: ClientList;
+    client: Client;
+    identifier?: string;
+    jwtSecretKey: string;
+};
+
+type AppContext = AppInput & {
+    currentMessage: AppRequest | null;
+    pendingPayload: ServerResponse | null;
+    incoming: AppRequest | null;
+    queue: AppRequest[];
+};
+
+// Eingabe der Abläufe unten: die Nachricht des Clients und die Datenbank
+type StepInput<Request extends AppRequest> = Models & { wss: ClientList; client: Client; data: Request };
+
+type AuthResult =
+    | { needsResponse: false; message: AppRequest }
+    | { needsResponse: true; returnToAuth?: true; payload: ServerResponse };
 
 // Obergrenze für gepufferte Nachrichten pro Verbindung; darüber wird verworfen.
 const MAX_QUEUED_MESSAGES = 200;
@@ -19,7 +45,7 @@ const HISTORY_MAX_LIMIT = 100;
 const SYNC_RECEIPTS_LIMIT = 200;
 
 // Felder wie broadcast_message (ohne _id/receivers), damit der Client sie direkt speichern kann.
-const cleanMessage = (m) => ({
+const cleanMessage = (m: ChatMessage): ChatMessage => ({
     messageId:     m.messageId,
     chatId:        m.chatId,
     senderId:      m.senderId,
@@ -29,18 +55,18 @@ const cleanMessage = (m) => ({
 });
 
 // Stand für den Absender: 0 = gesendet, 1 = von allen empfangen, 2 = von allen gelesen
-const receiptStatus = (m) => {
+const receiptStatus = (m: Pick<Message, "receivers">) => {
     if (!m.receivers?.length) return 0;
     if (m.receivers.every(r => r.read)) return 2;
     return m.receivers.every(r => r.received) ? 1 : 0;
 };
 
 // Nur der Absender zeigt Haken an, also geht der neue Stand nur an ihn
-function sendReceipts(wss, entries) {
-    const bySender = new Map();
+function sendReceipts(wss: ClientList, entries: (Receipt & { senderId: string })[]) {
+    const bySender = new Map<string, Receipt[]>();
     for (const { senderId, messageId, status } of entries) {
         if (!bySender.has(senderId)) bySender.set(senderId, []);
-        bySender.get(senderId).push({ messageId, status });
+        bySender.get(senderId)!.push({ messageId, status });
     }
     for (const [senderId, receipts] of bySender) {
         broadcast(wss, {
@@ -52,8 +78,10 @@ function sendReceipts(wss, entries) {
 
 // Eine Seite Verlauf: die neuesten `limit` Nachrichten vor beforeMessageId (UUIDv7 = zeitlich
 // sortierbar), aufsteigend sortiert. Eine Nachricht mehr holen, um hasMore zu erkennen.
-async function historyPage(wss, Message, chatId, beforeMessageId, limit, userId) {
-    const filter = { chatId };
+async function historyPage(
+    wss: ClientList, Message: MessageModel, chatId: number, beforeMessageId: string | null, limit: number, userId: string
+) {
+    const filter: { chatId: number; messageId?: { $lt: string } } = { chatId };
     if (beforeMessageId) filter.messageId = { $lt: beforeMessageId };
     const rows = await Message.find(filter).sort({ messageId: -1 }).limit(limit + 1).lean();
     const page = rows.slice(0, limit).reverse();
@@ -77,15 +105,20 @@ async function historyPage(wss, Message, chatId, beforeMessageId, limit, userId)
     };
 }
 
-const appMachine = createMachine(
+export const appMachine = createMachine(
     {
         id: 'app',
         initial: 'idle',
 
+        types: {} as {
+            context: AppContext;
+            events: EncryptedEvent<AppRequest>;
+            input: AppInput;
+        },
+
         context: ({ input }) => ({
             wss:          input.wss          ?? undefined,
             client:       input.client       ?? undefined,
-            dbConnection: input.dbConnection ?? undefined,
             jwtSecretKey: input.jwtSecretKey ?? undefined,
 
             currentMessage: null,
@@ -185,7 +218,7 @@ const appMachine = createMachine(
                                 target: "#app.handlingNewMessage"
                             },
                             {
-                                guard: ({ context }) => ["received_message", "read_message"].includes(context.currentMessage?.header),
+                                guard: ({ context }) => ["received_message", "read_message"].includes(context.currentMessage?.header ?? ""),
                                 target: "#app.handlingReceivedMessage"
                             },
                             {
@@ -216,8 +249,6 @@ const appMachine = createMachine(
                     src: "createChat",
                     input: ({ context }) => ({
                         client:       context.client,
-                        signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
 
                         data:         context.currentMessage,
@@ -232,19 +263,10 @@ const appMachine = createMachine(
                             pendingPayload: ({ event }) => event.output
                         })
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: "sendingTokenExpired",
-                            actions: assign({
-                                pendingPayload: ({ event }) => event.error.payload
-                            })
-                        },
-                        { 
-                            target: "error.creatingChat",
-                            actions: ({ event }) => console.error("creatingChat ERROR:", event) // ← hinzufügen
-                        }
-                    ]
+                    onError: {
+                        target: "error.creatingChat",
+                        actions: ({ event }) => console.error("creatingChat ERROR:", event)
+                    }
                 }
             },
 
@@ -256,8 +278,6 @@ const appMachine = createMachine(
                         wss:          context.wss,
 
                         client:       context.client,
-                        signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
 
                         data:         context.currentMessage,
@@ -272,16 +292,7 @@ const appMachine = createMachine(
                             pendingPayload: ({ event }) => event.output
                         })
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: "sendingTokenExpired",
-                            actions: assign({
-                                pendingPayload: ({ event }) => event.error.payload
-                            })
-                        },
-                        { target: "error.addingUserToChat" }
-                    ]
+                    onError: { target: "error.addingUserToChat" }
                 }
             },
 
@@ -293,8 +304,6 @@ const appMachine = createMachine(
                         wss:          context.wss,
 
                         client:       context.client,
-                        signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
 
                         data:         context.currentMessage,
@@ -309,16 +318,7 @@ const appMachine = createMachine(
                             pendingPayload: ({ event }) => event.output
                         })
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: "sendingTokenExpired",
-                            actions: assign({
-                                pendingPayload: ({ event }) => event.error.payload
-                            })
-                        },
-                        { target: "error.handlingNewMessage" }
-                    ]
+                    onError: { target: "error.handlingNewMessage" }
                 }
             },
 
@@ -329,8 +329,6 @@ const appMachine = createMachine(
                     input: ({ context }) => ({
                         wss:          context.wss,
                         client:       context.client,
-                        signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
 
                         data:         context.currentMessage,
@@ -345,16 +343,7 @@ const appMachine = createMachine(
                             pendingPayload: ({ event }) => event.output
                         })
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: "sendingTokenExpired",
-                            actions: assign({
-                                pendingPayload: ({ event }) => event.error.payload
-                            })
-                        },
-                        { target: "error.handlingReceivedMessage" }
-                    ]
+                    onError: { target: "error.handlingReceivedMessage" }
                 }
             },
 
@@ -364,8 +353,6 @@ const appMachine = createMachine(
                     src: "syncMessages",
                     input: ({ context }) => ({
                         client:       context.client,
-                        signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
 
                         data:         context.currentMessage,
@@ -380,16 +367,7 @@ const appMachine = createMachine(
                             pendingPayload: ({ event }) => event.output
                         })
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: "sendingTokenExpired",
-                            actions: assign({
-                                pendingPayload: ({ event }) => event.error.payload
-                            })
-                        },
-                        { target: "error.syncingMessages" }
-                    ]
+                    onError: { target: "error.syncingMessages" }
                 }
             },
             fetchingHistory: {
@@ -399,8 +377,6 @@ const appMachine = createMachine(
                     input: ({ context }) => ({
                         wss:          context.wss,
                         client:       context.client,
-                        signupData:   context.signupData,
-                        identifier:   context.identifier,
                         jwtSecretKey: context.jwtSecretKey,
 
                         data:         context.currentMessage,
@@ -415,16 +391,7 @@ const appMachine = createMachine(
                             pendingPayload: ({ event }) => event.output
                         })
                     },
-                    onError: [
-                        {
-                            guard: ({ event }) => event.error?.code === "TOKEN_EXPIRED",
-                            target: "sendingTokenExpired",
-                            actions: assign({
-                                pendingPayload: ({ event }) => event.error.payload
-                            })
-                        },
-                        { target: "error.fetchingHistory" }
-                    ]
+                    onError: { target: "error.fetchingHistory" }
                 }
             },
 
@@ -468,7 +435,7 @@ const appMachine = createMachine(
 
             sendingTokenExpired: {
                 invoke: {
-                    src: fromPromise(async ({ input }) => {
+                    src: fromPromise<void, { client: Client; payload: ServerResponse | null }>(async ({ input }) => {
                         const enc = await aesGcmEncrypt(
                             input.client.sessionKey,
                             JSON.stringify(input.payload)
@@ -497,7 +464,7 @@ const appMachine = createMachine(
 
             sendingResponse: {
                 invoke: {
-                    src: fromPromise(async ({ input }) => {
+                    src: fromPromise<void, { client: Client; payload: ServerResponse | null }>(async ({ input }) => {
                         const replyPayload = input.payload;
                         // Befehle ohne fachliche Antwort (received_message) senden nichts
                         if (replyPayload == null) return;
@@ -552,7 +519,7 @@ const appMachine = createMachine(
 
     {
         actors: {
-            authenticatingMessage: fromPromise(async ({ input }) => {
+            authenticatingMessage: fromPromise<AuthResult, Models & { data: AppRequest }>(async ({ input }) => {
                 safeLog("authenticating:", input.data?.header);
                 
                 const User = input.userModel;
@@ -560,7 +527,7 @@ const appMachine = createMachine(
                 const authCode = await auth(User, userId, authToken);
 
                 // Fehlerantworten tragen den regulären Antwort-Header der Aktion
-                const errorPayload = (statusCode) => ({
+                const errorPayload = (statusCode: StatusCode) => ({
                     header: ResponseHeaders[header] ?? "error_response",
                     statusCode,
                     // Originalanfrage ohne Credentials, damit der Client sie nach dem Refresh erneut senden kann
@@ -584,7 +551,7 @@ const appMachine = createMachine(
                 }
             }),
 
-            createChat: fromPromise(async ({ input }) => {
+            createChat: fromPromise<ServerResponse, StepInput<CreateChatRequest>>(async ({ input }) => {
                 safeLog("User tries to create chatroom");
 
                 const User = input.userModel;
@@ -629,7 +596,7 @@ const appMachine = createMachine(
                         createdTimestamp: now,
                     });
                 
-                    const createdChat = await Chat.findOne({ chatId });
+                    const createdChat = (await Chat.findOne({ chatId }))!;
                     safeLog("Created chat:", createdChat.chatId);
                 
                     return {
@@ -647,7 +614,7 @@ const appMachine = createMachine(
                 }
             }), 
 
-            joinChat: fromPromise(async ({ input }) => {
+            joinChat: fromPromise<ServerResponse, StepInput<JoinChatRequest>>(async ({ input }) => {
                 safeLog("User tries to join chatroom");
 
                 const User = input.userModel;
@@ -662,7 +629,7 @@ const appMachine = createMachine(
                 safeLog("chatName:", chatName);
 
                 const chat = await Chat.findOne({ chatName: chatName });
-                const user = await User.findOne({ userId: userId });
+                const user = (await User.findOne({ userId: userId }))!; // in authenticatingMessage geprüft
 
                 if (chat == null) {
                     return {
@@ -692,7 +659,8 @@ const appMachine = createMachine(
 
                     await chat.populate({ path: "users",  select: "userId username createdTimestamp lastSeen" });
 
-                    const userList = chat.users.map(u => ({
+                    // populate hat die ObjectIds durch User ersetzt
+                    const userList = (chat.users as unknown as User[]).map(u => ({
                         userId:          u.userId,
                         username:        u.username,
                         joinedTimestamp: u.createdTimestamp,
@@ -740,7 +708,7 @@ const appMachine = createMachine(
                 }
             }),
 
-            newMessage: fromPromise(async ({ input }) => {
+            newMessage: fromPromise<ServerResponse, StepInput<NewMessageRequest>>(async ({ input }) => {
                 const userId = input.data.userId;
                 const chatId = input.data.body.chatId;
 
@@ -751,7 +719,7 @@ const appMachine = createMachine(
                 const authCode = await auth(User, userId, input.data.authToken);
                 const now = new Date().toISOString();
 
-                const reject = (statusCode) => ({
+                const reject = (statusCode: StatusCode) => ({
                     header: "message_response",
                     statusCode,
                     body: { messageId: input.data.body.messageId, chatId }
@@ -760,7 +728,7 @@ const appMachine = createMachine(
                 // Nur Number, sonst ließe sich ein Mongo-Operator einschleusen
                 if (!Number.isInteger(chatId)) return reject(StatusCodes.CHAT_NOT_FOUND);
 
-                const chat = await Chat.findOne({ chatId: chatId }).populate("users", "userId username");
+                const chat = await Chat.findOne({ chatId: chatId }).populate<{ users: User[] }>("users", "userId username");
                 if (chat == null) return reject(StatusCodes.CHAT_NOT_FOUND);
 
                 // Absender ist immer der authentifizierte User; body.senderId/senderName werden ignoriert
@@ -801,7 +769,7 @@ const appMachine = createMachine(
                 });
                 safeLog("Created message:", createdMessage.messageId);
 
-                const broadcastPayload = {
+                const broadcastPayload: Broadcast = {
                     header: "broadcast_message",
                     body: {
                         messageId:     createdMessage.messageId,
@@ -852,7 +820,7 @@ const appMachine = createMachine(
                 }
             }),
 
-            receivedMessage: fromPromise(async ({ input }) => {
+            receivedMessage: fromPromise<ServerResponse | undefined, StepInput<ReceivedMessageRequest>>(async ({ input }) => {
                 const User = input.userModel;
                 const Message = input.messageModel;
                 
@@ -863,7 +831,7 @@ const appMachine = createMachine(
                 // messageId top-level (älteres Client-Format). Empfänger ist immer der
                 // authentifizierte User, body.receiverId wird nicht mehr gebraucht.
                 const body = input.data.body ?? {};
-                let messageIds = [];
+                let messageIds: string[] = [];
                 if (Array.isArray(body.messageIds)) messageIds = body.messageIds;
                 else if (body.messageId != null)    messageIds = [body.messageId];
                 else if (input.data.messageId != null) messageIds = [input.data.messageId];
@@ -873,7 +841,7 @@ const appMachine = createMachine(
 
                 // read_message läuft gleich, setzt aber zusätzlich "gelesen"
                 const isRead = input.data.header === "read_message";
-                const receipts = [];
+                const receipts: (Receipt & { senderId: string })[] = [];
 
                 for (const messageId of messageIds) {
                     const filter = { messageId, "receivers.userId": userId };
@@ -885,7 +853,7 @@ const appMachine = createMachine(
 
                     const message = await Message.findOne(filter).lean();
                     const status = message == null ? 0 : receiptStatus(message);
-                    if (status > 0) receipts.push({ senderId: message.senderId, messageId, status });
+                    if (status > 0) receipts.push({ senderId: message!.senderId, messageId, status });
                 }
                 sendReceipts(input.wss, receipts);
 
@@ -897,7 +865,7 @@ const appMachine = createMachine(
                 };
             }),
 
-            syncMessages: fromPromise(async ({ input }) => {
+            syncMessages: fromPromise<ServerResponse, StepInput<SyncMessagesRequest>>(async ({ input }) => {
                 const User = input.userModel;
                 const Message = input.messageModel;
                 
@@ -926,7 +894,7 @@ const appMachine = createMachine(
                 const user = await User.findOne({ userId: userId });
                 const chatDocs = user == null ? [] : await input.chatModel
                     .find({ users: user._id })
-                    .populate("users", "userId username createdTimestamp lastSeen")
+                    .populate<{ users: User[] }>("users", "userId username createdTimestamp lastSeen")
                     .lean();
 
                 const chats = chatDocs.map(c => ({
@@ -952,7 +920,7 @@ const appMachine = createMachine(
             }),
 
             // Auth ist bereits in authenticatingMessage geprüft; userId ist damit der eigene User.
-            deleteAccount: fromPromise(async ({ input }) => {
+            deleteAccount: fromPromise<ServerResponse, StepInput<DeleteAccountRequest>>(async ({ input }) => {
                 const user = await input.userModel.findOne({ userId: input.data.userId });
                 if (user == null) return { header: "delete_account_response", statusCode: StatusCodes.AUTH_USER_NOT_FOUND };
                 await deleteUserData(input.userModel, input.chatModel, input.messageModel, user);
@@ -960,7 +928,7 @@ const appMachine = createMachine(
             }),
 
             // Einwilligung in Push erteilen (fcmToken) oder widerrufen (null)
-            setPush: fromPromise(async ({ input }) => {
+            setPush: fromPromise<ServerResponse, StepInput<SetPushRequest>>(async ({ input }) => {
                 const User = input.userModel;
                 const token = input.data.body?.fcmToken ?? null;
                 if (token !== null && (typeof token !== "string" || token.trim() === "")) {
@@ -973,7 +941,7 @@ const appMachine = createMachine(
                 return { header: "set_push_response", statusCode: StatusCodes.SUCCESS, body: { fcmToken: token, pushKeySaved: pushKey !== null } };
             }),
 
-            fetchHistory: fromPromise(async ({ input }) => {
+            fetchHistory: fromPromise<ServerResponse, StepInput<FetchHistoryRequest>>(async ({ input }) => {
                 const User = input.userModel;
                 const Chat = input.chatModel;
                 const Message = input.messageModel;
@@ -985,9 +953,9 @@ const appMachine = createMachine(
                 const chatId = body.chatId;
                 // Nur Strings, sonst ließe sich ein Mongo-Operator einschleusen
                 const beforeMessageId = typeof body.beforeMessageId === "string" ? body.beforeMessageId : null;
-                const limit = Math.min(Math.max(parseInt(body.limit, 10) || HISTORY_PAGE_SIZE, 1), HISTORY_MAX_LIMIT);
+                const limit = Math.min(Math.max(parseInt(String(body.limit), 10) || HISTORY_PAGE_SIZE, 1), HISTORY_MAX_LIMIT);
 
-                const reply = (statusCode, extra = {}) => ({
+                const reply = (statusCode: StatusCode, extra: object = {}) => ({
                     header: "fetch_history_response",
                     statusCode,
                     body: { chatId, ...extra }
@@ -995,7 +963,7 @@ const appMachine = createMachine(
 
                 if (!Number.isInteger(chatId)) return reply(StatusCodes.CHAT_NOT_FOUND);
 
-                const chat = await Chat.findOne({ chatId: chatId }).populate("users", "userId");
+                const chat = await Chat.findOne({ chatId: chatId }).populate<{ users: User[] }>("users", "userId");
                 if (chat == null) return reply(StatusCodes.CHAT_NOT_FOUND);
                 if (!chat.users.some(u => u.userId === userId)) return reply(StatusCodes.NOT_CHAT_MEMBER);
 
@@ -1005,5 +973,3 @@ const appMachine = createMachine(
         }
     }
 );
-
-module.exports = { appMachine };

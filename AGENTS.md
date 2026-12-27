@@ -1,6 +1,6 @@
 # AGENTS.md: Hazelnut Server
 
-Node.js-Server des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen in der `README.md`.
+TypeScript-Server (Node.js) des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen in der `README.md`.
 
 ## Ablauf: lokal entwickeln, auf dem Pi nur `git pull`
 
@@ -8,7 +8,7 @@ Node.js-Server des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen
   Der Live-Server läuft auf dem Raspberry Pi in `~/Desktop/hazelnut` (tmux-Session `hzserver`).
 - Code auf dem Pi nicht bearbeiten, sonst scheitert der nächste Pull.
 
-1. Lokal ändern, `npm test`, committen, `git push`.
+1. Lokal ändern, `npm test` und `npm run typecheck`, committen, `git push`.
 2. Pi aktualisieren:
 
    ```sh
@@ -18,6 +18,14 @@ Node.js-Server des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen
 3. Nur wenn sich `package-lock.json` geändert hat: auf dem Pi `npm ci --omit=dev`.
 4. Nur wenn sich Servercode geändert hat: Server neu starten (`ssh -t raspi tmux attach -t hzserver`,
    Strg+C, `sudo npm start`). Das trennt alle verbundenen Apps.
+
+## TypeScript
+
+- Kein Build: `npm start` und `npm test` laden die `.ts`-Dateien über `tsx`. Das prüft keine Typen, dafür gibt es `npm run typecheck`.
+  `tsx` steht deshalb unter `dependencies`, `typescript` und `@types/*` braucht nur der PC.
+- Neue Nachricht oder neues Feld zuerst in `schemes/Protocol.ts` eintragen. Die Typen gelten nur für unseren Code:
+  Werte vom Client weiter zur Laufzeit prüfen.
+- Die Tests sind bewusst JavaScript geblieben.
 
 ## Nur auf dem Pi, nicht in diesem Repo
 
@@ -29,7 +37,7 @@ Node.js-Server des Hazelnut Messengers. Aufbau, Start und Konsolenbefehle stehen
 
 ## Schnittstelle zum Client
 
-- Der Client liegt daneben in `../HazelnutClient`. `schemes/StatusCodes.js` und
+- Der Client liegt daneben in `../HazelnutClient`. `schemes/StatusCodes.ts` und
   `packages/hazelnut_shared/lib/status_codes.dart` von Hand synchron halten, Nummern nie umsortieren.
 - `version` in `package.json` ist die Serverversion. Apps mit anderer Hauptversion lehnt der Handshake ab, also die
   erste Zahl nur zusammen mit dem passenden App-Release erhöhen.

@@ -1,16 +1,25 @@
-const { safeLog } = require("./ServerControl");
-const { deleteUserData } = require("./OtherUtil");
+import { safeLog } from "./ServerControl";
+import { deleteUserData } from "./OtherUtil";
+import type { ChatModel, ClientList, MessageModel, UserModel } from "../types";
 
-// REPL-Befehle der Server-Konsole. Aus main.js extrahiert (Verhalten unverändert),
+type ReplInput = {
+    wss: ClientList;
+    User: UserModel;
+    Chat: ChatModel;
+    Message: MessageModel;
+    log?: typeof safeLog;
+};
+
+// REPL-Befehle der Server-Konsole. Aus main.ts extrahiert (Verhalten unverändert),
 // damit sie mit Fake-Models testbar sind.
-function createReplHandler({ wss, User, Chat, Message, log = safeLog }) {
-    return async function handleReplLine(line) {
+export function createReplHandler({ wss, User, Chat, Message, log = safeLog }: ReplInput) {
+    return async function handleReplLine(line: string) {
         const input = line.trim();
         const parts = input.split(" ");
 
         switch (parts[0]) {
             case "status":
-                log(`[cmd] Server läuft, ${wss.clients.length} Clients verbunden`);
+                log(`[cmd] Server läuft, ${wss.clients.size} Clients verbunden`);
                 break;
 
             case "delete_user": {
@@ -82,5 +91,3 @@ function createReplHandler({ wss, User, Chat, Message, log = safeLog }) {
         }
     };
 }
-
-module.exports = { createReplHandler };

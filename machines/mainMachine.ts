@@ -1,14 +1,32 @@
-const { createMachine, assign, forwardTo } = require("xstate");
-const { safeLog } = require("../util/ServerControl");
+import { createMachine, assign, forwardTo } from "xstate";
+import { safeLog } from "../util/ServerControl";
 
-const { handshakeMachine } = require("./handshakeMachine");
-const { authMachine }      = require("./authMachine");
-const { appMachine }       = require("./appMachine");
+import { handshakeMachine } from "./handshakeMachine";
+import { authMachine } from "./authMachine";
+import { appMachine } from "./appMachine";
+import type { Connection } from "mongoose";
+import type { KeyExchange } from "../schemes/Protocol";
+import type { Client, ClientList, ConnectionEvent, Models } from "../types";
 
-const mainMachine = createMachine(
+type MainInput = Models & {
+    wss: ClientList;
+    client: Client;
+    dbConnection?: Connection;
+    jwtSecretKey: string;
+};
+
+type MainContext = MainInput & { initialMessage: KeyExchange | null };
+
+export const mainMachine = createMachine(
     {
         id: 'connection',
         initial: 'waitingForInitialMessage',
+
+        types: {} as {
+            context: MainContext;
+            events: ConnectionEvent;
+            input: MainInput;
+        },
 
         context: ({ input }) => ({
             wss:          input.wss          ?? undefined,
@@ -94,10 +112,6 @@ const mainMachine = createMachine(
                             () => safeLog("Forwarding encrypted message to authMachine..."),
                             "forwardToAuth"
                         ]
-                    },
-                    TOKEN_EXPIRED: {
-                        target: 'auth',
-                        actions: () => safeLog("Token abgelaufen, zurück zu auth...")
                     }
                 }
             },
@@ -158,5 +172,3 @@ const mainMachine = createMachine(
         }
     }
 );
-
-module.exports = { mainMachine };

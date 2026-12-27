@@ -3,10 +3,10 @@ const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const jwt = require("jsonwebtoken");
 
-const { auth, isEmptyObject, sendPushNotification, broadcast } = req("util/OtherUtil.js");
-const { aesGcmDecrypt } = req("util/CryptUtils.js");
-const { StatusCodes } = req("schemes/StatusCodes.js");
-const { generateAuthToken } = req("util/TokenGeneration.js");
+const { auth, isEmptyObject, sendPushNotification, broadcast } = req("util/OtherUtil.ts");
+const { aesGcmDecrypt } = req("util/CryptUtils.ts");
+const { StatusCodes } = req("schemes/StatusCodes.ts");
+const { generateAuthToken } = req("util/TokenGeneration.ts");
 const { createModels } = require("./helpers/fakeModel");
 const { FakeClient, fakeWss, until } = require("./helpers/fakes");
 

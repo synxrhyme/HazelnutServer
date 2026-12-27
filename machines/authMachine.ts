@@ -1,27 +1,52 @@
-const jwt = require("jsonwebtoken");
-const { createMachine, assign, fromPromise } = require("xstate");
-const { aesGcmEncrypt, verifyDeviceKey } = require("../util/CryptUtils");
-const { safeLog } = require("../util/ServerControl");
-const { StatusCodes } = require("../schemes/StatusCodes");
-const { validPushKey } = require("../util/OtherUtil");
-const { generateAuthToken, generateUserID } = require("../util/TokenGeneration");
+import jwt from "jsonwebtoken";
+import { createMachine, assign, fromPromise } from "xstate";
+import { aesGcmEncrypt, verifyDeviceKey } from "../util/CryptUtils";
+import { safeLog } from "../util/ServerControl";
+import { StatusCodes, type StatusCode } from "../schemes/StatusCodes";
+import { validPushKey } from "../util/OtherUtil";
+import { generateAuthToken, generateUserID } from "../util/TokenGeneration";
+import type { AuthRequest, LoginData, RefreshData, ServerResponse, SignupData } from "../schemes/Protocol";
+import type { Client, EncryptedEvent, Models, UserModel } from "../types";
 
-async function sendEncrypted(client, payload) {
+type AuthInput = Models & {
+    client: Client;
+    identifier?: string;
+    jwtSecretKey: string;
+};
+
+type AuthContext = AuthInput & {
+    signupData: SignupData | null;
+    loginData: LoginData | null;
+    tokenRefreshData: RefreshData | null;
+};
+
+// Was die drei Abläufe unten gemeinsam brauchen
+type StepInput = { client: Client; jwtSecretKey: string; userModel: UserModel };
+
+async function sendEncrypted(client: Client, payload: ServerResponse) {
     const enc = await aesGcmEncrypt(client.sessionKey, JSON.stringify(payload));
     client.send(JSON.stringify({ type: "enc", iv: enc.iv, data: enc.data, tag: enc.tag }));
 }
 
-const isSuccess = ({ event }) => event.output?.statusCode === StatusCodes.SUCCESS;
-const sendOutput = ({ event, context }) => {
+type ResponseEvent = { event: { output: ServerResponse } };
+
+const isSuccess = ({ event }: ResponseEvent) => event.output?.statusCode === StatusCodes.SUCCESS;
+const sendOutput = ({ event, context }: ResponseEvent & { context: AuthContext }) => {
     safeLog("Auth response:", event.output?.header, event.output?.statusCode);
     sendEncrypted(context.client, event.output)
         .catch((err) => console.error("Auth-Antwort konnte nicht gesendet werden:", err));
 };
 
-const authMachine = createMachine(
+export const authMachine = createMachine(
     {
         id: 'auth',
         initial: 'idle',
+
+        types: {} as {
+            context: AuthContext;
+            events: EncryptedEvent<AuthRequest>;
+            input: AuthInput;
+        },
 
         context: ({ input }) => ({
             client:       input.client       ?? undefined,
@@ -50,14 +75,14 @@ const authMachine = createMachine(
                             guard: ({ event }) => event.parsed?.header === "auth" && event.parsed?.body?.type === "login",
                             target: "authenticating",
                             actions: assign({
-                                loginData: ({ event }) => event.parsed?.body
+                                loginData: ({ event }) => event.parsed?.body as LoginData
                             })
                         },
                         {
                             guard: ({ event }) => event.parsed?.header === "refresh_request",
                             target: "tokenRefresh",
                             actions: assign({
-                                tokenRefreshData: ({ event }) => event.parsed?.body
+                                tokenRefreshData: ({ event }) => event.parsed?.body as RefreshData
                             })
                         },
                         {
@@ -76,7 +101,7 @@ const authMachine = createMachine(
                         actions: [
                             () => safeLog("Received signup request, processing..."),
                             assign({
-                                signupData: ({ event }) => event.parsed?.body
+                                signupData: ({ event }) => event.parsed?.body as SignupData
                             })
                         ]
                     }
@@ -125,7 +150,7 @@ const authMachine = createMachine(
             tokenRefresh: {
                 invoke: {
                     id: "tokenRefresh",
-                    src: fromPromise(async ({ input }) => {
+                    src: fromPromise<ServerResponse, StepInput & { tokenRefreshData: RefreshData }>(async ({ input }) => {
                         const User = input.userModel;
 
                         const userId = input.tokenRefreshData?.userId;
@@ -201,7 +226,7 @@ const authMachine = createMachine(
     },
     {
         actors: {
-            signup: fromPromise(async ({ input }) => {
+            signup: fromPromise<ServerResponse, StepInput & { signupData: SignupData }>(async ({ input }) => {
                 try {
                     safeLog("Processing signup...");
                     const User = input.userModel;
@@ -254,7 +279,7 @@ const authMachine = createMachine(
                         createdTimestamp: now,
                     });
 
-                    const createdUser = await User.findOne({ userId });
+                    const createdUser = (await User.findOne({ userId }))!;
                     safeLog("Created user:", createdUser.userId);
 
                     return {
@@ -275,9 +300,9 @@ const authMachine = createMachine(
                 }
             }),
 
-            authenticating: fromPromise(async ({ input }) => {
+            authenticating: fromPromise<ServerResponse, StepInput & { loginData: LoginData }>(async ({ input }) => {
                 safeLog("Autheticating...");
-                const response = (statusCode) => ({
+                const response = (statusCode: StatusCode) => ({
                     header: "auth_response",
                     statusCode,
                     body: { timestamp: Date.now() }
@@ -285,8 +310,9 @@ const authMachine = createMachine(
 
                 let payload;
                 try {
-                    payload = jwt.verify(input.loginData?.authToken, input.jwtSecretKey);
-                } catch (err) {
+                    payload = jwt.verify(input.loginData?.authToken, input.jwtSecretKey) as jwt.JwtPayload;
+                } catch (error) {
+                    const err = error as Error;
                     if (err.name === "TokenExpiredError") return response(StatusCodes.AUTH_TOKEN_EXPIRED);
                     if (err.name === "JsonWebTokenError") return response(StatusCodes.AUTH_TOKEN_INVALID);
                     throw err;
@@ -320,5 +346,3 @@ const authMachine = createMachine(
         },
     }
 );
-
-module.exports = { authMachine };

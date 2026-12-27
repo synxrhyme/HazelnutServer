@@ -1,10 +1,17 @@
-const { aesGcmDecrypt } = require("./CryptUtils");
-const { safeLog }       = require("./ServerControl");
+import { aesGcmDecrypt } from "./CryptUtils";
+import { safeLog } from "./ServerControl";
+import type { Actor } from "xstate";
+import type { RawData } from "ws";
+import type { mainMachine } from "../machines/mainMachine";
+import type { ClientFrame } from "../schemes/Protocol";
+import type { Client } from "../types";
+
+type Service = Actor<typeof mainMachine>;
 
 // Verteilt eingehende WebSocket-Frames an die mainMachine.
-// Aus main.js extrahiert (Verhalten unverändert), damit es einzeln testbar ist.
-async function handleClientMessage(client, service, msg) {
-    const parsedMsg = JSON.parse(msg.toString());
+// Aus main.ts extrahiert (Verhalten unverändert), damit es einzeln testbar ist.
+export async function handleClientMessage(client: Client, service: Service, msg: RawData) {
+    const parsedMsg: ClientFrame = JSON.parse(msg.toString());
 
     switch (parsedMsg.type) {
         case "ping":
@@ -36,16 +43,16 @@ async function handleClientMessage(client, service, msg) {
             break;
         }
         default:
-            console.warn("Unknown message type:",        parsedMsg.type);
+            console.warn("Unknown message type:",        (parsedMsg as { type: unknown }).type);
     }
 }
 
 // Verbindet einen Socket mit seinem Actor. Fehler einer Verbindung dürfen nur diese Verbindung
 // beenden: ohne die Handler hier beendet jeder davon den ganzen Prozess.
-function attachClient(client, service) {
-    const drop = (err) => {
+export function attachClient(client: Client, service: Service) {
+    const drop = (err: unknown) => {
         // Die Meldung von JSON.parse zitiert den entschlüsselten Inhalt
-        safeLog("Connection error, closing:", err instanceof SyntaxError ? "ungültiges JSON" : err?.message);
+        safeLog("Connection error, closing:", err instanceof SyntaxError ? "ungültiges JSON" : (err as Error | undefined)?.message);
         client.close();
     };
 
@@ -59,5 +66,3 @@ function attachClient(client, service) {
     client.on("error", drop); // z. B. Frame größer als maxPayload
     client.on("close", () => safeLog("Connection closed"));
 }
-
-module.exports = { handleClientMessage, attachClient };
