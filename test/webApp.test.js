@@ -41,7 +41,7 @@ describe("WebApp (Port 1001, Website)", () => {
         http.get({ port, path: url, agent: false }, (res) => {
             let body = "";
             res.on("data", (chunk) => body += chunk);
-            res.on("end", () => resolve({ status: res.statusCode, type: res.headers["content-type"], body }));
+            res.on("end", () => resolve({ status: res.statusCode, type: res.headers["content-type"], location: res.headers.location, body }));
         }).on("error", reject);
     });
 
@@ -85,7 +85,7 @@ describe("WebApp (Port 1001, Website)", () => {
         assert.match((await get("/apk/latest.json")).type, /application\/json/);
     });
 
-    it("alles andere → 404 mit Startseite, auch Ordner, Punktdateien und ../", async () => {
+    it("alles andere → Weiterleitung auf die Startseite, auch Ordner, Punktdateien und ../", async () => {
         const urls = [
             ...hidden.map((name) => `/${name}`), "/index.html", "/legal.html", "/index", "/gibts-nicht", "/api/users",
             "/apk", "/apk/", "/fonts/", "/windows/", "/app.js?v=2", "/%61pp.js", "/%2eenv", "/%2egit/config",
@@ -94,8 +94,14 @@ describe("WebApp (Port 1001, Website)", () => {
         ];
         for (const url of urls) {
             const res = await get(url);
-            assert.equal(res.status, 404, url);
-            assert.match(res.body, /^<!-- index\.html -->/, url);
+            assert.deepEqual([res.status, res.location], [302, "/"], url);
+            assert.doesNotMatch(res.body, /GEHEIM/, url);
+        }
+    });
+
+    it("freigegebene, aber fehlende Datei → 404 ohne Weiterleitung", async () => {
+        for (const url of ["/windows/hazelnut-9.9.9-x64.exe", "/fonts/fehlt.woff2"]) {
+            assert.equal((await get(url)).status, 404, url);
         }
     });
 

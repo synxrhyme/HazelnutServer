@@ -6,7 +6,7 @@ const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
 const PAGES = { "/": "index.html", "/download": "download.html", "/legal": "legal.html" };
 
-// Alles, was außer den Seiten erreichbar ist. Neue Dateien der Website hier freigeben, sonst gibt es 404.
+// Alles, was außer den Seiten erreichbar ist. Neue Dateien der Website hier freigeben, sonst landet der Aufruf auf der Startseite.
 const ASSETS = /^\/(favicon\.png|robots\.txt|fonts\/[\w-]+\.(woff2|ttf)|(apk|windows)\/(latest\.json|versions\.json|hazelnut-[\w.-]+\.(apk|exe|msi)))$/;
 
 export function hasWebsite(publicDir = PUBLIC_DIR) {
@@ -35,10 +35,10 @@ export function createWebApp(publicDir = PUBLIC_DIR) {
     }
 
     const assets = express.static(publicDir, { index: false, redirect: false });
-    app.use((req, res, next) => ASSETS.test(req.path) ? assets(req, res, next) : next());
+    app.use((req, res, next) => ASSETS.test(req.path) ? assets(req, res, next) : res.redirect("/"));
 
-    // 404 fallback
-    app.use(async (_req, res) => { res.status(404).send(await render("index.html")); });
+    // Freigegeben, aber nicht vorhanden: 404 statt Startseite, daran erkennt /download, dass es z. B. noch keine Windows-Version gibt
+    app.use((_req, res) => { res.sendStatus(404); });
 
     return app;
 }
