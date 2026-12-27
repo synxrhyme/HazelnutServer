@@ -74,8 +74,6 @@ npm run typecheck
 
 `npm test` prüft das Verhalten, `npm run typecheck` die Typen. Einen Build-Schritt gibt es nicht: `npm start` führt die `.ts`-Dateien über `tsx` direkt aus und prüft dabei keine Typen.
 
-Die Tests der Website werden übersprungen, weil ihre Dateien nicht in diesem Repository liegen.
-
 ### Befehle in der Serverkonsole
 
 | Befehl | Wirkung |

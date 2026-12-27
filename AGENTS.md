@@ -31,6 +31,7 @@ TypeScript-Server (Node.js) des Hazelnut Messengers. Aufbau, Start und Konsolenb
 
 `.env`, `serviceAccountKey.json` und `public/` sind ignoriert, ein Pull fasst sie nicht an.
 `public/` ist ein Clone des privaten Repos `HazelnutWebsite` (lokal in `../HazelnutWebsite`) und wird dort eigens gepullt.
+Der Server liefert daraus nur die drei Seiten und die Freigabeliste in `util/WebApp.ts` aus, neue Dateien dort eintragen.
 `release.ps1` im Client-Repo lädt neue APKs direkt nach `public/apk/`. Geheimnisse nie committen, das Repo ist öffentlich.
 
 `npm test` braucht keine dieser Dateien und keine Datenbank. `npm start` braucht `.env`, `serviceAccountKey.json` und MongoDB.

@@ -4,6 +4,11 @@ import fs from "fs";
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
+const PAGES = { "/": "index.html", "/download": "download.html", "/legal": "legal.html" };
+
+// Alles, was außer den Seiten erreichbar ist. Neue Dateien der Website hier freigeben, sonst gibt es 404.
+const ASSETS = /^\/(favicon\.png|robots\.txt|fonts\/[\w-]+\.(woff2|ttf)|(apk|windows)\/(latest\.json|versions\.json|hazelnut-[\w.-]+\.(apk|exe|msi)))$/;
+
 export function hasWebsite(publicDir = PUBLIC_DIR) {
     return fs.existsSync(path.join(publicDir, "index.html"));
 }
@@ -11,35 +16,29 @@ export function hasWebsite(publicDir = PUBLIC_DIR) {
 // Website (Port 1001). Aus main.ts extrahiert, damit sie ohne listen() testbar ist.
 export function createWebApp(publicDir = PUBLIC_DIR) {
     const app = express();
+    app.set("env", "production"); // sonst zeigen Fehlerseiten Stacktraces mit Serverpfaden
+    app.disable("x-powered-by");
 
-    app.use(express.static(publicDir, {
-        index: false,          // disable auto-serving of index.html so our route controls it
-        extensions: false,     // disable .html extension auto-resolution
-    }));
+    const read = (name: string) => fs.promises.readFile(path.join(publicDir, name), "utf8");
 
-    app.use('/fonts', express.static(path.join(publicDir, 'fonts'), {
-        setHeaders(res, filePath) {
-            if (filePath.endsWith('.woff2')) res.set('Content-Type', 'font/woff2');
-            if (filePath.endsWith('.woff'))  res.set('Content-Type', 'font/woff');
-        }
-    }));
+    // CSS und JavaScript stehen in der Seite, damit /style.css und /app.js keine eigenen Adressen haben.
+    // Bei jedem Aufruf gelesen: Ein Pull in public/ ist ohne Neustart live.
+    async function render(name: string) {
+        const [html, css, js] = await Promise.all([read(name), read("style.css"), read("app.js")]);
+        return html
+            .replace(/<link rel="stylesheet" href="[^"]*style\.css[^"]*"[^>]*>/, () => `<style>${css}</style>`)
+            .replace(/<script src="[^"]*app\.js[^"]*"><\/script>/, () => `<script>${js}</script>`);
+    }
 
-    app.get('/', (_req, res) => {
-        res.sendFile(path.join(publicDir, 'index.html'));
-    });
+    for (const [route, name] of Object.entries(PAGES)) {
+        app.get(route, async (_req, res) => { res.send(await render(name)); });
+    }
 
-    app.get('/download', (_req, res) => {
-        res.sendFile(path.join(publicDir, 'download.html'));
-    });
-
-    app.get('/legal', (_req, res) => {
-        res.sendFile(path.join(publicDir, 'legal.html'));
-    });
+    const assets = express.static(publicDir, { index: false, redirect: false });
+    app.use((req, res, next) => ASSETS.test(req.path) ? assets(req, res, next) : next());
 
     // 404 fallback
-    app.use((_req, res) => {
-        res.status(404).sendFile(path.join(publicDir, 'index.html'));
-    });
+    app.use(async (_req, res) => { res.status(404).send(await render("index.html")); });
 
     return app;
 }
